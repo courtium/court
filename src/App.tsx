@@ -1,11 +1,12 @@
 // React types are unavailable in this project; suppress TypeScript declaration and JSX errors.
 // @ts-nocheck
 // @ts-ignore
-import React, { createContext, useContext, useEffect, useRef, useState } from "react"
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react"
 import courtiumLogo from "./assets/Courtium-logo.png"
 import courtiumLogoLabel from "./assets/Courtium-logo-label.png"
 import stateIcon from "./assets/State_Icon.svg"
 import nigeriaLocations from "./data/nigeria-locations.json"
+import { supabase } from "./lib/supabaseClient"
 
 // ── Shared tokens ─────────────────────────────────────────────────────────
 
@@ -32,7 +33,9 @@ const NOTICE_DIALOG_BACKGROUND =
 
 type ProgressState = {
   firstName: string
+  surname: string
   gender: string
+  dateOfBirth: string
   age: number | null
   selectedPlan: {
     name: string
@@ -64,8 +67,11 @@ type ProgressState = {
 
 type ProgressContextValue = ProgressState & {
   setFirstName: (firstName: string) => void
+  setSurname: (surname: string) => void
   setGender: (gender: string) => void
+  setDateOfBirth: (dob: string) => void
   setAge: (age: number | null) => void
+  saveProgress: (options?: { resumeScreen?: string }) => Promise<void>
   setSelectedPlan: (plan: ProgressState["selectedPlan"]) => void
   setQuestionnaireLocation: (location: ProgressState["questionnaireLocation"]) => void
   setQuestionnaireOrigin: (location: ProgressState["questionnaireOrigin"]) => void
@@ -86,7 +92,9 @@ type ProgressContextValue = ProgressState & {
 
 const EMPTY_PROGRESS: ProgressState = {
   firstName: "",
+  surname: "",
   gender: "",
+  dateOfBirth: "",
   age: null,
   selectedPlan: null,
   questionnaireLocation: { state: "", localGovernment: "" },
@@ -106,130 +114,209 @@ const EMPTY_PROGRESS: ProgressState = {
   questionnaireShowLockedModal: false,
 }
 
-const PROGRESS_STORAGE_KEY = "courtium-progress"
-const CREDENTIALS_STORAGE_KEY = "courtium-credentials"
-const RESUME_STORAGE_KEY = "courtium-resume"
+type OnboardingRow = {
+  user_id: string
+  first_name: string | null
+  surname: string | null
+  date_of_birth: string | null
+  gender: string | null
+  selected_plan_name: string | null
+  selected_plan_amount: number | null
+  location_state: string | null
+  location_lga: string | null
+  origin_state: string | null
+  origin_lga: string | null
+  religion: string | null
+  partner_religion_preference: string | null
+  preferred_partner_religion: string | null
+  preferred_partner_age_range: string | null
+  additional_answers: Record<string, string | string[]> | null
+  questionnaire_complete: boolean | null
+  last_saved_at: string | null
+  locked_until: string | null
+  profile_photo_url: string | null
+  questionnaire_current_question: number | null
+  questionnaire_show_summary: boolean | null
+  resume_screen: string | null
+}
 
-const ProgressContext = createContext<ProgressContextValue | null>(null)
-
-function readStoredProgress(): ProgressState {
-  try {
-    const stored = sessionStorage.getItem(PROGRESS_STORAGE_KEY)
-    if (!stored) return EMPTY_PROGRESS
-
-    const parsed = JSON.parse(stored)
-    return {
-      firstName: typeof parsed.firstName === "string" ? parsed.firstName : "",
-      gender: typeof parsed.gender === "string" ? parsed.gender : "",
-      age: typeof parsed.age === "number" ? parsed.age : null,
-      selectedPlan:
-        parsed.selectedPlan &&
-        typeof parsed.selectedPlan.name === "string" &&
-        typeof parsed.selectedPlan.amount === "number"
-          ? parsed.selectedPlan
-          : null,
-      questionnaireLocation:
-        parsed.questionnaireLocation &&
-        typeof parsed.questionnaireLocation.state === "string" &&
-        typeof parsed.questionnaireLocation.localGovernment === "string"
-          ? parsed.questionnaireLocation
-          : { state: "", localGovernment: "" },
-      questionnaireOrigin:
-        parsed.questionnaireOrigin &&
-        typeof parsed.questionnaireOrigin.state === "string" &&
-        typeof parsed.questionnaireOrigin.localGovernment === "string"
-          ? parsed.questionnaireOrigin
-          : { state: "", localGovernment: "" },
-      questionnaireReligion:
-        typeof parsed.questionnaireReligion === "string"
-          ? parsed.questionnaireReligion
-          : "",
-      partnerReligionPreference:
-        typeof parsed.partnerReligionPreference === "string"
-          ? parsed.partnerReligionPreference
-          : "",
-      preferredPartnerReligion:
-        typeof parsed.preferredPartnerReligion === "string"
-          ? parsed.preferredPartnerReligion
-          : "",
-      preferredPartnerAgeRange:
-        typeof parsed.preferredPartnerAgeRange === "string"
-          ? parsed.preferredPartnerAgeRange
-          : "",
-      questionnaireAdditionalAnswers:
-        parsed.questionnaireAdditionalAnswers &&
-        typeof parsed.questionnaireAdditionalAnswers === "object" &&
-        !Array.isArray(parsed.questionnaireAdditionalAnswers)
-          ? parsed.questionnaireAdditionalAnswers
-          : {},
-      questionnaireComplete: parsed.questionnaireComplete === true,
-      lastSavedAt: typeof parsed.lastSavedAt === "string" ? parsed.lastSavedAt : null,
-      lockedUntil: typeof parsed.lockedUntil === "string" ? parsed.lockedUntil : null,
-      profilePhoto: typeof parsed.profilePhoto === "string" ? parsed.profilePhoto : null,
-
-      questionnaireCurrentQuestion:
-        typeof parsed.questionnaireCurrentQuestion === "number"
-          ? parsed.questionnaireCurrentQuestion
-          : null,
-      questionnaireShowSummary: parsed.questionnaireShowSummary === true,
-      questionnaireShowLockedModal: parsed.questionnaireShowLockedModal === true,
-    }
-  } catch {
-    return EMPTY_PROGRESS
+function rowToProgress(row: Partial<OnboardingRow>): ProgressState {
+  return {
+    ...EMPTY_PROGRESS,
+    firstName: row.first_name ?? "",
+    surname: row.surname ?? "",
+    gender: row.gender ?? "",
+    dateOfBirth: row.date_of_birth ?? "",
+    age: row.date_of_birth ? getAge(row.date_of_birth) : null,
+    selectedPlan:
+      row.selected_plan_name && typeof row.selected_plan_amount === "number"
+        ? { name: row.selected_plan_name, amount: row.selected_plan_amount }
+        : null,
+    questionnaireLocation: {
+      state: row.location_state ?? "",
+      localGovernment: row.location_lga ?? "",
+    },
+    questionnaireOrigin: {
+      state: row.origin_state ?? "",
+      localGovernment: row.origin_lga ?? "",
+    },
+    questionnaireReligion: row.religion ?? "",
+    partnerReligionPreference: row.partner_religion_preference ?? "",
+    preferredPartnerReligion: row.preferred_partner_religion ?? "",
+    preferredPartnerAgeRange: row.preferred_partner_age_range ?? "",
+    questionnaireAdditionalAnswers: row.additional_answers ?? {},
+    questionnaireComplete: row.questionnaire_complete === true,
+    lastSavedAt: row.last_saved_at ?? null,
+    lockedUntil: row.locked_until ?? null,
+    profilePhoto: row.profile_photo_url ?? null,
+    questionnaireCurrentQuestion:
+      typeof row.questionnaire_current_question === "number"
+        ? row.questionnaire_current_question
+        : null,
+    questionnaireShowSummary: row.questionnaire_show_summary === true,
+    questionnaireShowLockedModal: false,
   }
 }
 
+function progressToRow(progress: ProgressState, resumeScreen?: string) {
+  return {
+    first_name: progress.firstName || null,
+    surname: progress.surname || null,
+    gender: progress.gender || null,
+    date_of_birth: progress.dateOfBirth || null,
+    selected_plan_name: progress.selectedPlan?.name ?? null,
+    selected_plan_amount: progress.selectedPlan?.amount ?? null,
+    location_state: progress.questionnaireLocation.state || null,
+    location_lga: progress.questionnaireLocation.localGovernment || null,
+    origin_state: progress.questionnaireOrigin.state || null,
+    origin_lga: progress.questionnaireOrigin.localGovernment || null,
+    religion: progress.questionnaireReligion || null,
+    partner_religion_preference: progress.partnerReligionPreference || null,
+    preferred_partner_religion: progress.preferredPartnerReligion || null,
+    preferred_partner_age_range: progress.preferredPartnerAgeRange || null,
+    additional_answers: progress.questionnaireAdditionalAnswers ?? {},
+    questionnaire_complete: progress.questionnaireComplete,
+    last_saved_at: progress.lastSavedAt,
+    locked_until: progress.lockedUntil,
+    profile_photo_url: progress.profilePhoto,
+    questionnaire_current_question: progress.questionnaireCurrentQuestion,
+    questionnaire_show_summary: progress.questionnaireShowSummary,
+    resume_screen: resumeScreen ?? null,
+  }
+}
+
+const ONBOARDING_TABLE = "onboarding_profiles"
+const ProgressContext = createContext<ProgressContextValue | null>(null)
+
 function ProgressProvider({ children }: { children: React.ReactNode }) {
-  const [progress, setProgress] = useState<ProgressState>(readStoredProgress)
+  const [progress, setProgress] = useState<ProgressState>(EMPTY_PROGRESS)
+  const [authUserId, setAuthUserId] = useState<string | null>(null)
+  const lastPersistedRef = useRef<string>("")
+  const progressRef = useRef<ProgressState>(EMPTY_PROGRESS)
+  const update = (patch: Partial<ProgressState>) =>
+  setProgress((c) => {
+    const next = { ...c, ...patch }
+    progressRef.current = next
+    return next
+  })
 
   useEffect(() => {
-    try {
-      sessionStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress))
-    } catch {
-      // Session storage is optional; the in-memory context remains usable.
+  progressRef.current = progress
+}, [progress])
+  useEffect(() => {
+    let mounted = true
+const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUserId(session?.user?.id ?? null)
+    })
+;(async () => {
+      const { data: authData } = await supabase.auth.getUser()
+      const user = authData.user
+      if (!mounted) return
+      if (!user) {
+        setAuthUserId(null)
+        return
+      }
+
+      setAuthUserId(user.id)
+
+      const { data, error } = await supabase
+        .from(ONBOARDING_TABLE)
+        .select("*")
+        .eq("user_id", user.id)
+        .maybeSingle()
+if (!error && data && mounted) {
+        const mapped = rowToProgress(data as OnboardingRow)
+        progressRef.current = mapped
+        setProgress(mapped)
+     }
+if (!error && !data && mounted) {
+        const meta = user.user_metadata || {}
+        const upsertPayload = {
+          user_id: user.id,
+          first_name: meta.first_name ?? null,
+          surname: meta.surname ?? null,
+          gender: meta.gender ?? null,
+          date_of_birth: meta.date_of_birth ?? null,
+        }
+await supabase.from(ONBOARDING_TABLE).upsert(upsertPayload)
+
+        const { data: inserted } = await supabase
+          .from(ONBOARDING_TABLE)
+          .select("*")
+          .eq("user_id", user.id)
+          .maybeSingle()
+
+       if (inserted) {
+            const mapped = rowToProgress(inserted as OnboardingRow)
+            progressRef.current = mapped
+            setProgress(mapped)
+          }
+      }
+    })()
+
+return () => {
+      mounted = false
+      authSub.subscription.unsubscribe()
     }
-  }, [progress])
+  }, [])
 
-  const value: ProgressContextValue = {
-    ...progress,
-    setFirstName: (firstName) => setProgress((current) => ({ ...current, firstName })),
-    setGender: (gender) => setProgress((current) => ({ ...current, gender })),
-    setAge: (age) => setProgress((current) => ({ ...current, age })),
-    setSelectedPlan: (selectedPlan) =>
-      setProgress((current) => ({ ...current, selectedPlan })),
-    setQuestionnaireLocation: (questionnaireLocation) =>
-      setProgress((current) => ({ ...current, questionnaireLocation })),
-    setQuestionnaireOrigin: (questionnaireOrigin) =>
-      setProgress((current) => ({ ...current, questionnaireOrigin })),
-    setQuestionnaireReligion: (questionnaireReligion) =>
-      setProgress((current) => ({ ...current, questionnaireReligion })),
-    setPartnerReligionPreference: (partnerReligionPreference) =>
-      setProgress((current) => ({ ...current, partnerReligionPreference })),
-    setPreferredPartnerReligion: (preferredPartnerReligion) =>
-      setProgress((current) => ({ ...current, preferredPartnerReligion })),
-    setPreferredPartnerAgeRange: (preferredPartnerAgeRange) =>
-      setProgress((current) => ({ ...current, preferredPartnerAgeRange })),
-    setQuestionnaireAdditionalAnswers: (questionnaireAdditionalAnswers) =>
-      setProgress((current) => ({
-        ...current,
-        questionnaireAdditionalAnswers,
-      })),
-    setQuestionnaireComplete: (questionnaireComplete) =>
-      setProgress((current) => ({ ...current, questionnaireComplete })),
-    setLastSavedAt: (lastSavedAt) =>
-      setProgress((current) => ({ ...current, lastSavedAt })),
-    setLockedUntil: (lockedUntil) =>
-      setProgress((current) => ({ ...current, lockedUntil })),
-    setProfilePhoto: (profilePhoto) =>
-      setProgress((current) => ({ ...current, profilePhoto })),
-    setQuestionnaireCurrentQuestion: (questionnaireCurrentQuestion) =>
-      setProgress((current) => ({ ...current, questionnaireCurrentQuestion })),
-    setQuestionnaireShowSummary: (questionnaireShowSummary) =>
-      setProgress((current) => ({ ...current, questionnaireShowSummary })),
-    setQuestionnaireShowLockedModal: (questionnaireShowLockedModal) =>
-      setProgress((current) => ({ ...current, questionnaireShowLockedModal })),
-  }
 
+const setters = useMemo(
+  () => ({
+    setFirstName: (firstName: string) => setProgress((c) => ({ ...c, firstName })),
+    setSurname: (surname: string) => setProgress((c) => ({ ...c, surname })),
+    setGender: (gender: string) => setProgress((c) => ({ ...c, gender })),
+    setDateOfBirth: (dateOfBirth: string) => setProgress((c) => ({ ...c, dateOfBirth })),
+    setAge: (age: number | null) => setProgress((c) => ({ ...c, age })),
+    setSelectedPlan: (selectedPlan) => setProgress((c) => ({ ...c, selectedPlan })),
+    setQuestionnaireLocation: (v) => setProgress((c) => ({ ...c, questionnaireLocation: v })),
+    setQuestionnaireOrigin: (v) => setProgress((c) => ({ ...c, questionnaireOrigin: v })),
+    setQuestionnaireReligion: (v) => setProgress((c) => ({ ...c, questionnaireReligion: v })),
+    setPartnerReligionPreference: (v) => setProgress((c) => ({ ...c, partnerReligionPreference: v })),
+    setPreferredPartnerReligion: (v) => setProgress((c) => ({ ...c, preferredPartnerReligion: v })),
+    setPreferredPartnerAgeRange: (v) => setProgress((c) => ({ ...c, preferredPartnerAgeRange: v })),
+    setQuestionnaireAdditionalAnswers: (v) => setProgress((c) => ({ ...c, questionnaireAdditionalAnswers: v })),
+    setQuestionnaireComplete: (v) => setProgress((c) => ({ ...c, questionnaireComplete: v })),
+    setLastSavedAt: (v) => setProgress((c) => ({ ...c, lastSavedAt: v })),
+    setLockedUntil: (v) => setProgress((c) => ({ ...c, lockedUntil: v })),
+    setProfilePhoto: (v) => setProgress((c) => ({ ...c, profilePhoto: v })),
+    setQuestionnaireCurrentQuestion: (v) => setProgress((c) => ({ ...c, questionnaireCurrentQuestion: v })),
+    setQuestionnaireShowSummary: (v) => setProgress((c) => ({ ...c, questionnaireShowSummary: v })),
+    setQuestionnaireShowLockedModal: (v) => setProgress((c) => ({ ...c, questionnaireShowLockedModal: v })),
+  }),
+  [],
+)
+ const saveProgress = async (options?: { resumeScreen?: string }) => {
+  if (!authUserId) return
+  const latest = progressRef.current
+  await supabase
+    .from(ONBOARDING_TABLE)
+    .update(progressToRow(latest, options?.resumeScreen))
+    .eq("user_id", authUserId)
+}
+
+const value: ProgressContextValue = { ...progress, ...setters, saveProgress }
+  
   return <ProgressContext.Provider value={value}>{children}</ProgressContext.Provider>
 }
 
@@ -503,12 +590,23 @@ function CheckFitScreen({
   onBack: () => void
   onProceed: () => void
 }) {
-  const { setFirstName, setGender, setAge } = useProgress()
+   const {
+    firstName: savedFirstName,
+    surname: savedSurname,
+    gender: savedGender,
+    dateOfBirth: savedDob,
+    setFirstName,
+    setSurname,
+    setGender,
+    setDateOfBirth,
+    setAge,
+    saveProgress,
+  } = useProgress()
   const [form, setForm] = useState({
-    firstName: "",
-    surname: "",
-    gender: "",
-    dob: "",
+    firstName: savedFirstName ?? "",
+    surname: savedSurname ?? "",
+    gender: savedGender ?? "",
+    dob: savedDob ?? "",
   })
   const [focused, setFocused] = useState<string | null>(null)
   const [ageError, setAgeError] = useState<AgeError>(null)
@@ -548,7 +646,9 @@ function CheckFitScreen({
     (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
       setForm((f) => ({ ...f, [k]: e.target.value }))
       if (k === "firstName") setFirstName(e.target.value)
+      if (k === "surname") setSurname(e.target.value)
       if (k === "gender") setGender(e.target.value)
+      if (k === "dob") setDateOfBirth(e.target.value)
     }
 
   const blur = (k: keyof typeof form) => {
@@ -574,7 +674,10 @@ function CheckFitScreen({
       setAgeError("too_young")
       return
     }
-
+    setFirstName(form.firstName.trim())
+    setSurname(form.surname.trim())
+    setGender(form.gender)
+    setDateOfBirth(form.dob)
     setAge(age)
     setShowNinConfirmation(true)
   }
@@ -637,9 +740,15 @@ function CheckFitScreen({
                     setShowNinConfirmation(false)
                     return
                   }
+                  setFirstName(form.firstName.trim())
+                  setSurname(form.surname.trim())
+                  setGender(form.gender)
+                  setDateOfBirth(form.dob)
                   setAge(age)
                   setShowNinConfirmation(false)
-                  onProceed()
+                  onProceed() // navigate right away
+                  // fire-and-forget; progressRef is updated synchronously by the setters
+                  saveProgress().catch((err) => console.error("saveProgress (NIN) failed:", err))
                 }}
                 className="h-[30px] flex-1 rounded-[8px] bg-[#20777b] text-[13px] font-bold text-white hover:bg-[#1a666a]"
               >
@@ -1133,13 +1242,15 @@ function SignUpScreen({
   ) => void
   onSignIn?: () => void
 }) {
-  const { gender, age } = useProgress()
+  const { firstName, surname, gender, dateOfBirth, saveProgress } = useProgress()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [focused, setFocused] = useState<string | null>(null)
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [showVerificationModal, setShowVerificationModal] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   const emailError = !email.trim()
     ? "Email address is required"
@@ -1183,18 +1294,55 @@ function SignUpScreen({
     }
   }
 
-  const handleSubmit = () => {
-    setSubmitAttempted(true)
-    if (emailError || passwordError) return
+  const handleSubmit = async () => {
+  if (isSubmitting) return
 
-    try {
-      sessionStorage.setItem(CREDENTIALS_STORAGE_KEY, JSON.stringify({ email, password }))
-    } catch {
-      // ignore storage errors
+  setSubmitAttempted(true)
+  setAuthError(null)
+  if (emailError || passwordError) return
+
+  setIsSubmitting(true)
+  try {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        data: {
+          first_name: firstName || null,
+          surname: surname || null,
+          gender: gender || null,
+          date_of_birth: dateOfBirth || null,
+        },
+      },
+    })
+
+    if (error) {
+      console.error("signUp error:", error)
+      const msg = String(error.message || "").toLowerCase()
+      if (msg.includes("already registered") || msg.includes("already exists")) {
+        setAuthError("An account with this email already exists. Please sign in instead.")
+      } else if (msg.includes("rate limit") || msg.includes("too many")) {
+        setAuthError("Too many attempts. Please wait a minute and try again.")
+      } else if (msg.includes("password")) {
+        setAuthError("Password is too weak. Use at least 8 characters.")
+      } else {
+        setAuthError(error.message || "Could not create account right now. Please try again.")
+      }
+      return
+    }
+
+    // Supabase returns a user with empty identities when the email is already registered
+    if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      setAuthError("An account with this email already exists. Please sign in instead.")
+      return
     }
 
     setShowVerificationModal(true)
+  } finally {
+    setIsSubmitting(false)
   }
+}
 
   return (
     <AppShell>
@@ -1287,17 +1435,29 @@ function SignUpScreen({
 
           <button
             onClick={handleSubmit}
-            className="mt-7 w-full cursor-pointer rounded-xl py-4 text-sm font-bold text-white shadow-[0_10px_22px_rgba(45,125,122,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_28px_rgba(45,125,122,0.3)] sm:mt-8"
+            disabled={isSubmitting}
+            className="mt-7 w-full cursor-pointer rounded-xl py-4 text-sm font-bold text-white shadow-[0_10px_22px_rgba(45,125,122,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_28px_rgba(45,125,122,0.3)] disabled:cursor-not-allowed disabled:opacity-60 sm:mt-8"
             style={{ backgroundColor: T.teal }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.backgroundColor = T.tealDark)
-            }
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.backgroundColor = T.teal)
-            }
+            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = T.tealDark)}
+            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = T.teal)}
           >
-            Create account
+            {isSubmitting ? "Creating account..." : "Create account"}
           </button>
+            {authError && (
+                <div className="mt-3 text-center text-sm" style={{ color: "#DC2626" }}>
+                  <p>{authError}</p>
+                  {authError.toLowerCase().includes("already exists") && (
+                    <button
+                      type="button"
+                      onClick={() => onSignIn?.()}
+                      className="mt-2 font-bold underline"
+                      style={{ color: T.teal }}
+                    >
+                      Go to Sign in
+                    </button>
+                  )}
+                </div>
+              )}
           <p className="mt-4 flex items-center justify-center gap-2 text-center text-[11px] leading-relaxed text-[#678187]">
             <svg
               viewBox="0 0 20 20"
@@ -1354,7 +1514,7 @@ function SignUpScreen({
               className="mx-auto mt-2 max-w-[32ch] break-words text-balance text-sm leading-relaxed"
               style={{ color: T.bodyMuted }}
             >
-              We sent a verification link to your email address.
+              We sent a verification link to your email address. If you already have an account, please sign in instead.
             </p>
 
             <button
@@ -1384,27 +1544,29 @@ function LoginScreen({
   onBack: () => void
   onProceedToOverlay: (destination: string) => void
 }) {
-  const { gender, age } = useProgress()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [focused, setFocused] = useState<string | null>(null)
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [submitAttempted, setSubmitAttempted] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [nextAllowedLoginAt, setNextAllowedLoginAt] = useState<number>(0)
+  const [cooldownMs, setCooldownMs] = useState(0)
 
   useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem(CREDENTIALS_STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        if (parsed && typeof parsed === "object") {
-          if (typeof parsed.email === "string") setEmail(parsed.email)
-          if (typeof parsed.password === "string") setPassword(parsed.password)
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }, [])
+  if (!nextAllowedLoginAt) return
+  const tick = () => {
+    const left = Math.max(0, nextAllowedLoginAt - Date.now())
+    setCooldownMs(left)
+    if (left === 0) setNextAllowedLoginAt(0)
+  }
+  tick()
+  const id = window.setInterval(tick, 250)
+  return () => window.clearInterval(id)
+}, [nextAllowedLoginAt])
+
+ 
 
   const emailError = !email.trim()
     ? "Email address is required"
@@ -1447,34 +1609,47 @@ function LoginScreen({
       backgroundColor: "#F8FBFB",
     }
   }
-
-  const handleSubmit = () => {
-    setSubmitAttempted(true)
-    if (emailError || passwordError) return
-
-    try {
-      const rawResume = sessionStorage.getItem(RESUME_STORAGE_KEY)
-      if (rawResume) {
-        const parsedResume = JSON.parse(rawResume)
-        if (parsedResume && typeof parsedResume.screen === "string") {
-          onProceedToOverlay(parsedResume.screen)
-          return
-        }
-      }
-    } catch {
-      // ignore parse errors and fallback
-    }
-
-    const destination =
-      gender === "female"
-        ? "payment-female"
-        : age !== null && age >= 27 && age <= 37
-        ? "payment-27-37"
-        : "payment"
-
-    onProceedToOverlay(destination)
+  if (isSubmitting) return
+  const handleSubmit = async () => {
+  if (isSubmitting) return
+  if (nextAllowedLoginAt && Date.now() < nextAllowedLoginAt) {
+    const secs = Math.ceil((nextAllowedLoginAt - Date.now()) / 1000)
+    setAuthError(`Please wait ${secs}s before trying again.`)
+    return
   }
 
+  setSubmitAttempted(true)
+  setAuthError(null)
+  if (emailError || passwordError) return
+
+  setIsSubmitting(true)
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+
+    if (error || !data.user) {
+      const msg = String(error?.message || "").toLowerCase()
+
+      if (msg.includes("too many") || msg.includes("rate limit")) {
+        setNextAllowedLoginAt(Date.now() + 60_000)
+        setCooldownMs(60_000)
+        setAuthError("Too many attempts. Please wait a minute and try again.")
+      } else if (msg.includes("invalid login credentials")) {
+        setAuthError("Incorrect email or password.")
+      } else if (msg.includes("email not confirmed")) {
+        setAuthError("Please verify your email before signing in.")
+      } else {
+        setAuthError("Could not sign in right now. Please try again.")
+      }
+      return
+    }
+
+    // Routing is handled by AppRouter's SIGNED_IN listener (hydrateAndRoute).
+    return
+  } finally {
+    setIsSubmitting(false)
+  }
+
+}
   return (
     <AppShell>
       <div
@@ -1567,10 +1742,20 @@ function LoginScreen({
             <button
               type="button"
               onClick={handleSubmit}
-              className="flex-1 rounded-xl bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73]"
+              disabled={isSubmitting || (nextAllowedLoginAt > Date.now())}
+              className="flex-1 rounded-xl bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              Sign in
+              {isSubmitting
+                ? "Signing in..."
+                : nextAllowedLoginAt > Date.now()
+                  ? `Try again in ${Math.max(1, Math.ceil(cooldownMs / 1000))}s`
+                  : "Sign in"}
             </button>
+            {authError && (
+            <p className="mt-3 text-center text-sm" style={{ color: "#DC2626" }}>
+              {authError}
+            </p>
+          )}
           </div>
         </div>
       </div>
@@ -2358,6 +2543,7 @@ function QuestionnaireScreen({
     setQuestionnaireComplete,
     setLastSavedAt,
     lockedUntil,
+    saveProgress,
 
     questionnaireCurrentQuestion,
     setQuestionnaireCurrentQuestion,
@@ -2445,15 +2631,15 @@ function QuestionnaireScreen({
                   ? ageRangeQuestion + firstIncompleteAdditionalQuestion + 1
                   : 1
 
-  useEffect(() => {
-    if (questionnaireCurrentQuestion === null || questionnaireCurrentQuestion === undefined) {
-      setQuestionnaireCurrentQuestion(computeInitialQuestion())
-    } else {
-      const clamped = Math.max(1, Math.min(totalQuestions || 1, questionnaireCurrentQuestion))
-      if (clamped !== questionnaireCurrentQuestion) setQuestionnaireCurrentQuestion(clamped)
-    }
-  }, [totalQuestions, questionnaireCurrentQuestion, setQuestionnaireCurrentQuestion])
-
+ useEffect(() => {
+  if (questionnaireCurrentQuestion == null) {
+    setQuestionnaireCurrentQuestion(computeInitialQuestion())
+    return
+  }
+  const clamped = Math.max(1, Math.min(totalQuestions || 1, questionnaireCurrentQuestion))
+  if (clamped !== questionnaireCurrentQuestion) setQuestionnaireCurrentQuestion(clamped)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [totalQuestions, questionnaireCurrentQuestion])
   const currentQuestion = questionnaireCurrentQuestion ?? computeInitialQuestion()
 
   const getVisibleQuestionNumbers = () => {
@@ -2590,10 +2776,14 @@ function QuestionnaireScreen({
   }
 
   const handleDoItLater = () => {
-    setLastSavedAt(new Date().toISOString())
-    setQuestionnaireComplete(false)
-    onLater()
-  }
+  setLastSavedAt(new Date().toISOString())
+  setQuestionnaireComplete(false)
+  onLater() // navigate right away
+  // fire-and-forget save, don't block the UI
+  saveProgress({ resumeScreen: "dashboard" }).catch((err) =>
+    console.error("saveProgress (do it later) failed:", err),
+  )
+}
 
   const isPrimaryDisabled =
     currentQuestion === 1
@@ -2617,12 +2807,18 @@ function QuestionnaireScreen({
 
     if (isLastVisible) {
       if (!isPrimaryDisabled) {
-        setQuestionnaireShowSummary(true)
+        ;(async () => {
+          await saveProgress({ resumeScreen: "questionnaire" })
+          setQuestionnaireShowSummary(true)
+        })()
       }
       return
     }
 
-    goToNext()
+    ;(async () => {
+      goToNext()
+      await saveProgress({ resumeScreen: "questionnaire" })
+    })()
   }
 
   const visibleNumbers = getVisibleQuestionNumbers()
@@ -3010,9 +3206,10 @@ function QuestionnaireScreen({
         <SummaryModal
           visible={questionnaireShowSummary}
           onClose={() => setQuestionnaireShowSummary(false)}
-          onFinalize={() => {
+          onFinalize={async () => {
             setQuestionnaireComplete(true)
             setQuestionnaireShowSummary(false)
+            await saveProgress({ resumeScreen: "selfie" })
             onComplete()
           }}
         />
@@ -3157,20 +3354,18 @@ function PaymentOverlayScreen({
     firstName,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
+    saveProgress,
   } = useProgress()
   const [selectedPlan, setSelectedPlan] = useState(
     () => paymentPlans.find((plan) => plan.name === savedPlan?.name)?.id ?? 'premium',
   )
 
   useEffect(() => {
-    const plan = paymentPlans.find((item) => item.id === selectedPlan)
-    if (plan) {
-      saveSelectedPlan({
-        name: plan.name,
-        amount: getPlanAmount(plan.price),
-      })
-    }
-  }, [saveSelectedPlan, selectedPlan])
+  const plan = paymentPlans.find((item) => item.id === selectedPlan)
+  if (plan && savedPlan?.name !== plan.name) {
+    saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+  }
+}, [selectedPlan])
 
   return (
     <div className="relative min-h-screen">
@@ -3230,7 +3425,12 @@ function PaymentOverlayScreen({
           <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
             <button
               type="button"
-              onClick={onProceedToMain}
+              onClick={async () => {
+              const plan = paymentPlans.find((p) => p.id === selectedPlan) ?? paymentPlans[0]
+              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+              await saveProgress({ resumeScreen: "main-payment" })
+              onProceedToMain?.()
+            }}
               className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
             >
               Proceed to Payment
@@ -3288,21 +3488,18 @@ function PaymentOverlayFemaleScreen({
     firstName,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
+    saveProgress,
   } = useProgress()
   const [selectedPlan, setSelectedPlan] = useState(
     () => femalePlans.find((plan) => plan.name === savedPlan?.name)?.id ?? 'premium',
   )
 
   useEffect(() => {
-    const plan = femalePlans.find((item) => item.id === selectedPlan)
-    if (plan) {
-      saveSelectedPlan({
-        name: plan.name,
-        amount: getPlanAmount(plan.price),
-      })
-    }
-  }, [saveSelectedPlan, selectedPlan])
-
+  const plan = femalePlans.find((item) => item.id === selectedPlan)
+  if (plan && savedPlan?.name !== plan.name) {
+    saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+  }
+}, [selectedPlan])
   return (
     <div className="relative min-h-screen">
       <DashboardScreen onSignOut={onSignOut} />
@@ -3357,7 +3554,14 @@ function PaymentOverlayFemaleScreen({
           <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
             <button
               type="button"
-              onClick={onProceedToMain}
+              onClick={() => {
+              const plan = femalePlans.find((p) => p.id === selectedPlan) ?? femalePlans[0]
+              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+              onProceedToMain?.() // navigate right away
+              saveProgress({ resumeScreen: "main-payment" }).catch((err) =>
+                console.error("saveProgress (proceed) failed:", err),
+              )
+            }}
               className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
             >
               Proceed to Payment
@@ -3397,20 +3601,18 @@ function Overlay27_37Screen({
     firstName,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
+    saveProgress,
   } = useProgress()
   const [selectedPlan, setSelectedPlan] = useState(
     () => plans27To37.find((plan) => plan.name === savedPlan?.name)?.id ?? "premium",
   )
 
   useEffect(() => {
-    const plan = plans27To37.find((item) => item.id === selectedPlan)
-    if (plan) {
-      saveSelectedPlan({
-        name: plan.name,
-        amount: getPlanAmount(plan.price),
-      })
-    }
-  }, [saveSelectedPlan, selectedPlan])
+  const plan = plans27To37.find((item) => item.id === selectedPlan)
+  if (plan && savedPlan?.name !== plan.name) {
+    saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+  }
+}, [selectedPlan])
 
   return (
     <div className="relative min-h-screen">
@@ -3470,7 +3672,12 @@ function Overlay27_37Screen({
           <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
             <button
               type="button"
-              onClick={onProceedToMain}
+              onClick={async () => {
+              const plan = plans27To37.find((p) => p.id === selectedPlan) ?? plans27To37[0]
+              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+              await saveProgress({ resumeScreen: "main-payment" })
+              onProceedToMain?.()
+            }}
               className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
             >
               Proceed to Payment
@@ -3493,7 +3700,7 @@ function MainPaymentScreen({
 }) {
   const [paymentOption, setPaymentOption] = useState('Option 1')
   const [isProcessingPayment, setIsProcessingPayment] = useState(false)
-  const { firstName, selectedPlan } = useProgress()
+  const { firstName, selectedPlan, saveProgress } = useProgress()
   const plan = selectedPlan ?? {
     name: "Premium Plan",
     amount: 5000,
@@ -3503,7 +3710,10 @@ function MainPaymentScreen({
     if (!isProcessingPayment) return
 
     const timer = window.setTimeout(() => {
-      onPayNow?.()
+      ;(async () => {
+        await saveProgress({ resumeScreen: "payment-success" })
+        onPayNow?.()
+      })()
     }, 5000)
 
     return () => window.clearTimeout(timer)
@@ -3784,7 +3994,7 @@ function SelfieUploadScreen({
   onSkip?: () => void
   onSignOut: () => void
 }) {
-  const { profilePhoto, setProfilePhoto, firstName } = useProgress()
+  const { profilePhoto, setProfilePhoto, firstName, saveProgress } = useProgress()
   const [preview, setPreview] = useState<string | null>(profilePhoto ?? null)
   const [file, setFile] = useState<File | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -3911,7 +4121,7 @@ function SelfieUploadScreen({
       }
 
       setError(null)
-
+      await saveProgress({ resumeScreen: "dashboard" })
       await new Promise((resolve) => setTimeout(resolve, 400))
       onSubmit()
     } catch (err) {
@@ -4040,65 +4250,108 @@ function AppRouter() {
     setQuestionnaireShowSummary,
     questionnaireShowLockedModal,
     setQuestionnaireShowLockedModal,
+    saveProgress,
   } = useProgress()
 
-  const readResume = () => {
-    try {
-      const raw = sessionStorage.getItem(RESUME_STORAGE_KEY)
-      if (!raw) return null
-      return JSON.parse(raw)
-    } catch {
-      return null
-    }
-  }
-
   useEffect(() => {
-    try {
-      const creds = sessionStorage.getItem(CREDENTIALS_STORAGE_KEY)
-      if (!creds) return
+    const validScreens = new Set<Screen>([
+      "splash",
+      "checkfit",
+      "questions",
+      "signup",
+      "signin",
+      "overlay",
+      "payment",
+      "payment-female",
+      "payment-27-37",
+      "main-payment",
+      "payment-success",
+      "continue-dashboard",
+      "questionnaire",
+      "selfie",
+      "dashboard",
+    ])
 
-      const resume = readResume()
-      if (resume && typeof resume.screen === "string") {
-        if (resume.questionnaire) {
-          const q = resume.questionnaire
-          if (typeof q.currentQuestion === "number") {
-            setQuestionnaireCurrentQuestion(q.currentQuestion)
-          }
-          if (typeof q.showSummary === "boolean") {
-            setQuestionnaireShowSummary(q.showSummary)
-          }
-          if (typeof q.showLockedModal === "boolean") {
-            setQuestionnaireShowLockedModal(q.showLockedModal)
-          }
-        }
+    const hydrateAndRoute = async (userId: string) => {
+      const { data: row } = await supabase
+        .from(ONBOARDING_TABLE)
+        .select(
+          "resume_screen, gender, date_of_birth, questionnaire_current_question, questionnaire_show_summary",
+        )
+        .eq("user_id", userId)
+        .maybeSingle()
 
-        setScreen(resume.screen)
-      } else {
-        setScreen("dashboard")
+      if (typeof row?.questionnaire_current_question === "number") {
+        setQuestionnaireCurrentQuestion(row.questionnaire_current_question)
       }
-    } catch {
-      // ignore and remain on splash
-    }
-  }, [])
-
-  const handleSignOut = () => {
-    try {
-      const resume = {
-        screen,
-        questionnaire: {
-          currentQuestion: questionnaireCurrentQuestion ?? null,
-          showSummary: questionnaireShowSummary ?? false,
-          showLockedModal: questionnaireShowLockedModal ?? false,
-        },
-        savedAt: new Date().toISOString(),
+      if (typeof row?.questionnaire_show_summary === "boolean") {
+        setQuestionnaireShowSummary(row.questionnaire_show_summary)
       }
-      sessionStorage.setItem(RESUME_STORAGE_KEY, JSON.stringify(resume))
-    } catch {
-      // ignore storage errors
+      // keep locked modal default false unless you truly persist that column
+      setQuestionnaireShowLockedModal(false)
+
+      const next = row?.resume_screen
+if (next && validScreens.has(next as Screen)) {
+  setScreen(next as Screen)
+} else if (row?.gender === "female") {
+  setScreen("payment-female")
+} else {
+  const age = row?.date_of_birth ? getAge(row.date_of_birth) : null
+  setScreen(typeof age === "number" && age >= 27 && age <= 37 ? "payment-27-37" : "payment")
+}
     }
 
-    setScreen("splash")
-  }
+    ;(async () => {
+      const { data: authData } = await supabase.auth.getUser()
+      if (authData.user) {
+        await hydrateAndRoute(authData.user.id)
+      }
+    })()
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session?.user) {
+        setTimeout(() => {
+          hydrateAndRoute(session.user.id)
+        }, 0)
+      }
+      if (event === "SIGNED_OUT") {
+        setScreen("splash")
+      }
+    })
+
+    return () => {
+      sub.subscription.unsubscribe()
+    }
+  }, [
+    setQuestionnaireCurrentQuestion,
+    setQuestionnaireShowSummary,
+    setQuestionnaireShowLockedModal,
+  ])
+  useEffect(() => {
+  const persistable = new Set<Screen>([
+    "payment","payment-female","payment-27-37","main-payment",
+    "payment-success","continue-dashboard","questionnaire","selfie","dashboard",
+  ])
+  if (!persistable.has(screen)) return
+  ;(async () => {
+    const { data } = await supabase.auth.getUser()
+    if (!data.user) return
+    const { error } = await supabase
+      .from(ONBOARDING_TABLE)
+      .update({ resume_screen: screen })
+      .eq("user_id", data.user.id)
+    if (error) console.error("resume_screen save failed:", error.message)
+  })()
+}, [screen])
+
+  const screenRef = useRef<Screen>("splash")
+useEffect(() => { screenRef.current = screen }, [screen])
+
+const handleSignOut = async () => {
+  await saveProgress({ resumeScreen: screenRef.current })
+  await supabase.auth.signOut()
+  setScreen("splash")
+}
 
   if (screen === "checkfit") {
     return (
@@ -4241,11 +4494,43 @@ function AppRouter() {
     />
   )
 }
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: "" }
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return { hasError: true, message: String(error ?? "Unknown error") }
+  }
+
+  componentDidCatch(error: unknown, info: unknown) {
+    console.error("App crash:", error, info)
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: 24 }}>
+          <h2>Something went wrong.</h2>
+          <p>{this.state.message}</p>
+          <button onClick={() => window.location.reload()}>Reload</button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 export default function App() {
   return (
-    <ProgressProvider>
-      <AppRouter />
-    </ProgressProvider>
+    <AppErrorBoundary>
+      <ProgressProvider>
+        <AppRouter />
+      </ProgressProvider>
+    </AppErrorBoundary>
   )
 }
