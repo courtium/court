@@ -4,9 +4,13 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react"
 import courtiumLogo from "./assets/Courtium-logo.png"
 import courtiumLogoLabel from "./assets/Courtium-logo-label.png"
+import homeHero from "./assets/home-hero.jpg"
+import homeDate from "./assets/home-date.jpg"
+import homeSunset from "./assets/home-sunset.jpg"
 import stateIcon from "./assets/State_Icon.svg"
 import nigeriaLocations from "./data/nigeria-locations.json"
 import { supabase } from "./lib/supabaseClient"
+import { recoverStaleSession } from "./lib/recoverStaleSession" // adjust path
 
 // ── Shared tokens ─────────────────────────────────────────────────────────
 
@@ -66,6 +70,8 @@ type ProgressState = {
 }
 
 type ProgressContextValue = ProgressState & {
+  authUserId: string | null
+  isHydrated: boolean
   setFirstName: (firstName: string) => void
   setSurname: (surname: string) => void
   setGender: (gender: string) => void
@@ -201,7 +207,7 @@ function progressToRow(progress: ProgressState, resumeScreen?: string) {
     profile_photo_url: progress.profilePhoto,
     questionnaire_current_question: progress.questionnaireCurrentQuestion,
     questionnaire_show_summary: progress.questionnaireShowSummary,
-    resume_screen: resumeScreen ?? null,
+    ...(resumeScreen ? { resume_screen: resumeScreen } : {}),
   }
 }
 
@@ -213,6 +219,7 @@ function ProgressProvider({ children }: { children: React.ReactNode }) {
   const [authUserId, setAuthUserId] = useState<string | null>(null)
   const lastPersistedRef = useRef<string>("")
   const progressRef = useRef<ProgressState>(EMPTY_PROGRESS)
+  const hydratedRef = useRef(false)
   const update = (patch: Partial<ProgressState>) =>
   setProgress((c) => {
     const next = { ...c, ...patch }
@@ -223,99 +230,147 @@ function ProgressProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
   progressRef.current = progress
 }, [progress])
-  useEffect(() => {
-    let mounted = true
-const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthUserId(session?.user?.id ?? null)
-    })
-;(async () => {
-      const { data: authData } = await supabase.auth.getUser()
-      const user = authData.user
-      if (!mounted) return
-      if (!user) {
-        setAuthUserId(null)
-        return
-      }
+  
+useEffect(() => {
+  let mounted = true
 
-      setAuthUserId(user.id)
+  const loadProfile = async (user: any) => {
+    const { data, error } = await supabase
+      .from(ONBOARDING_TABLE)
+      .select("*")
+      .eq("user_id", user.id)
+      .maybeSingle()
 
-      const { data, error } = await supabase
+    if (!mounted) return
+    if (error) {
+      console.error("profile load failed:", error)
+      return
+    }
+
+    let row = data
+    if (!row) {
+      const meta = user.user_metadata || {}
+      await supabase.from(ONBOARDING_TABLE).upsert({
+        user_id: user.id,
+        first_name: meta.first_name ?? null,
+        surname: meta.surname ?? null,
+        gender: meta.gender ?? null,
+        date_of_birth: meta.date_of_birth ?? null,
+      })
+
+      const { data: inserted, error: insertedError } = await supabase
         .from(ONBOARDING_TABLE)
         .select("*")
         .eq("user_id", user.id)
         .maybeSingle()
-if (!error && data && mounted) {
-        const mapped = rowToProgress(data as OnboardingRow)
-        progressRef.current = mapped
-        setProgress(mapped)
-     }
-if (!error && !data && mounted) {
-        const meta = user.user_metadata || {}
-        const upsertPayload = {
-          user_id: user.id,
-          first_name: meta.first_name ?? null,
-          surname: meta.surname ?? null,
-          gender: meta.gender ?? null,
-          date_of_birth: meta.date_of_birth ?? null,
-        }
-await supabase.from(ONBOARDING_TABLE).upsert(upsertPayload)
 
-        const { data: inserted } = await supabase
-          .from(ONBOARDING_TABLE)
-          .select("*")
-          .eq("user_id", user.id)
-          .maybeSingle()
-
-       if (inserted) {
-            const mapped = rowToProgress(inserted as OnboardingRow)
-            progressRef.current = mapped
-            setProgress(mapped)
-          }
+      if (insertedError) {
+        console.error("profile create+fetch failed:", insertedError)
+        return
       }
-    })()
-
-return () => {
-      mounted = false
-      authSub.subscription.unsubscribe()
+      row = inserted
     }
-  }, [])
+
+    if (row && mounted) {
+      const mapped = rowToProgress(row as OnboardingRow)
+      progressRef.current = mapped
+      hydratedRef.current = true
+      setProgress(mapped)
+    }
+  }
+
+  const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+    const user = session?.user ?? null
+    const id = user?.id ?? null
+    setAuthUserId(id)
+
+    if (!id) {
+      hydratedRef.current = false
+      progressRef.current = EMPTY_PROGRESS
+      setProgress(EMPTY_PROGRESS)
+      return
+    }
+
+    if (event === "SIGNED_IN") {
+      hydratedRef.current = false
+      setTimeout(() => {
+        loadProfile(user).catch((e) => console.error("loadProfile(SIGNED_IN) failed:", e))
+      }, 0)
+    }
+  })
+
+  ;(async () => {
+    const { user } = await recoverStaleSession()
+    if (!mounted) return
+
+    if (!user) {
+      setAuthUserId(null)
+      hydratedRef.current = false
+      return
+    }
+
+    setAuthUserId(user.id)
+    hydratedRef.current = false
+    await loadProfile(user)
+  })()
+
+  return () => {
+    mounted = false
+    authSub.subscription.unsubscribe()
+  }
+}, [])
 
 
-const setters = useMemo(
-  () => ({
-    setFirstName: (firstName: string) => setProgress((c) => ({ ...c, firstName })),
-    setSurname: (surname: string) => setProgress((c) => ({ ...c, surname })),
-    setGender: (gender: string) => setProgress((c) => ({ ...c, gender })),
-    setDateOfBirth: (dateOfBirth: string) => setProgress((c) => ({ ...c, dateOfBirth })),
-    setAge: (age: number | null) => setProgress((c) => ({ ...c, age })),
-    setSelectedPlan: (selectedPlan) => setProgress((c) => ({ ...c, selectedPlan })),
-    setQuestionnaireLocation: (v) => setProgress((c) => ({ ...c, questionnaireLocation: v })),
-    setQuestionnaireOrigin: (v) => setProgress((c) => ({ ...c, questionnaireOrigin: v })),
-    setQuestionnaireReligion: (v) => setProgress((c) => ({ ...c, questionnaireReligion: v })),
-    setPartnerReligionPreference: (v) => setProgress((c) => ({ ...c, partnerReligionPreference: v })),
-    setPreferredPartnerReligion: (v) => setProgress((c) => ({ ...c, preferredPartnerReligion: v })),
-    setPreferredPartnerAgeRange: (v) => setProgress((c) => ({ ...c, preferredPartnerAgeRange: v })),
-    setQuestionnaireAdditionalAnswers: (v) => setProgress((c) => ({ ...c, questionnaireAdditionalAnswers: v })),
-    setQuestionnaireComplete: (v) => setProgress((c) => ({ ...c, questionnaireComplete: v })),
-    setLastSavedAt: (v) => setProgress((c) => ({ ...c, lastSavedAt: v })),
-    setLockedUntil: (v) => setProgress((c) => ({ ...c, lockedUntil: v })),
-    setProfilePhoto: (v) => setProgress((c) => ({ ...c, profilePhoto: v })),
-    setQuestionnaireCurrentQuestion: (v) => setProgress((c) => ({ ...c, questionnaireCurrentQuestion: v })),
-    setQuestionnaireShowSummary: (v) => setProgress((c) => ({ ...c, questionnaireShowSummary: v })),
-    setQuestionnaireShowLockedModal: (v) => setProgress((c) => ({ ...c, questionnaireShowLockedModal: v })),
-  }),
-  [],
-)
+const setters = useMemo(() => {
+  const patch = (p: Partial<ProgressState>) => {
+    const next = { ...progressRef.current, ...p }
+    progressRef.current = next
+    setProgress(next)
+  }
+
+  return {
+    setFirstName: (firstName: string) => patch({ firstName }),
+    setSurname: (surname: string) => patch({ surname }),
+    setGender: (gender: string) => patch({ gender }),
+    setDateOfBirth: (dateOfBirth: string) => patch({ dateOfBirth }),
+    setAge: (age: number | null) => patch({ age }),
+    setSelectedPlan: (selectedPlan) => patch({ selectedPlan }),
+    setQuestionnaireLocation: (v) => patch({ questionnaireLocation: v }),
+    setQuestionnaireOrigin: (v) => patch({ questionnaireOrigin: v }),
+    setQuestionnaireReligion: (v) => patch({ questionnaireReligion: v }),
+    setPartnerReligionPreference: (v) => patch({ partnerReligionPreference: v }),
+    setPreferredPartnerReligion: (v) => patch({ preferredPartnerReligion: v }),
+    setPreferredPartnerAgeRange: (v) => patch({ preferredPartnerAgeRange: v }),
+    setQuestionnaireAdditionalAnswers: (v) => patch({ questionnaireAdditionalAnswers: v }),
+    setQuestionnaireComplete: (v) => patch({ questionnaireComplete: v }),
+    setLastSavedAt: (v) => patch({ lastSavedAt: v }),
+    setLockedUntil: (v) => patch({ lockedUntil: v }),
+    setProfilePhoto: (v) => patch({ profilePhoto: v }),
+    setQuestionnaireCurrentQuestion: (v) => patch({ questionnaireCurrentQuestion: v }),
+    setQuestionnaireShowSummary: (v) => patch({ questionnaireShowSummary: v }),
+    setQuestionnaireShowLockedModal: (v) => patch({ questionnaireShowLockedModal: v }),
+  }
+}, [])
  const saveProgress = async (options?: { resumeScreen?: string }) => {
   if (!authUserId) return
-  const latest = progressRef.current
-  await supabase
+  if (!hydratedRef.current) {
+    console.warn("saveProgress skipped: profile not hydrated yet")
+    return
+  }
+  const { error } = await supabase
     .from(ONBOARDING_TABLE)
-    .update(progressToRow(latest, options?.resumeScreen))
+    .update(progressToRow(progressRef.current, options?.resumeScreen))
     .eq("user_id", authUserId)
+  if (error) console.error("saveProgress failed:", error)
 }
 
-const value: ProgressContextValue = { ...progress, ...setters, saveProgress }
+const value: ProgressContextValue = {
+  ...progress,
+  ...setters,
+  saveProgress,
+  authUserId,
+  isHydrated: hydratedRef.current,
+}
   
   return <ProgressContext.Provider value={value}>{children}</ProgressContext.Provider>
 }
@@ -426,7 +481,64 @@ function AppShell({ children }: { children: React.ReactNode }) {
   )
 }
 
-// ── Screen 1: Splash ──────────────────────────────────────────────────────
+// ── Screen 1: Home ────────────────────────────────────────────────────────
+
+const HOME_STEPS = [
+  {
+    number: "01",
+    title: "Create account",
+    description: "Sign up in minutes and complete a quick identity check.",
+  },
+  {
+    number: "02",
+    title: "Select membership",
+    description: "Choose the tier that fits how you want to meet people.",
+  },
+  {
+    number: "03",
+    title: "Value questionnaire",
+    description: "Share what you stand for, what you need and what you won’t compromise on.",
+  },
+  {
+    number: "04",
+    title: "Value-based matching",
+    description: "We introduce you to people whose preferences and answers align with yours.",
+  },
+  {
+    number: "05",
+    title: "Soft date",
+    description: "A relaxed, low-pressure first meeting to see if the chemistry is there.",
+  },
+  {
+    number: "06",
+    title: "Second proper date",
+    description: "If you both feel it, plan a proper evening together.",
+  },
+]
+
+const HOME_PILLARS = [
+  { title: "Authenticity", description: "Genuine people who show up as themselves.", icon: "shield" },
+  { title: "Compatibility", description: "Matches built on shared values, not just photos.", icon: "rings" },
+  { title: "Excellence", description: "A refined experience, curated from first step to first date.", icon: "bars" },
+  { title: "Exclusivity", description: "A community where quality outweighs quantity.", icon: "diamond" },
+  { title: "Dignity", description: "Respect for every member, in every interaction.", icon: "heart" },
+]
+
+function HomeIcon({ name }: { name: string }) {
+  const paths: Record<string, React.ReactNode> = {
+    shield: <path d="M12 2 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6L12 2Z" />,
+    rings: <><circle cx="9" cy="12" r="6" /><circle cx="15" cy="12" r="6" /></>,
+    bars: <><path d="M3 20V12h4v8M10 20V7h4v13M17 20V3h4v17" /></>,
+    diamond: <path d="M2 9 7 3h10l5 6-10 12L2 9Z" />,
+    heart: <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" />,
+    account: <><circle cx="12" cy="7" r="3" /><path d="M4 21a8 8 0 0 1 16 0M12 1v2M5 5l1 1M19 5l-1 1" /></>,
+    membership: <path d="m3 19 2-12 7 6 7-6 2 12H3Z" />,
+    questionnaire: <rect x="5" y="2" width="14" height="20" rx="1" />,
+    matching: <path d="m12 2 2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2L12 2Z" />,
+    date: <><rect x="3" y="5" width="18" height="16" rx="1" /><path d="M7 2v6M17 2v6M3 10h18" /></>,
+  }
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
+}
 
 function SplashScreen({
   onGetStarted,
@@ -436,69 +548,97 @@ function SplashScreen({
   onSignIn: () => void
 }) {
   return (
-    <div
-      className="relative isolate flex min-h-dvh flex-col items-center justify-center overflow-hidden px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:min-h-screen sm:px-6 sm:py-0"
-      style={{
-        background: APP_BACKGROUND,
-      }}
-    >
-      <div
-        aria-hidden="true"
-        className="splash-glow-one pointer-events-none absolute -right-28 -top-32 -z-10 h-[28rem] w-[28rem] rounded-full bg-[#2D7D7A]/10 blur-3xl sm:right-[4%] sm:top-[-15rem] sm:h-[36rem] sm:w-[36rem]"
-      />
-      <div
-        aria-hidden="true"
-        className="splash-glow-two pointer-events-none absolute -bottom-40 -left-32 -z-10 h-[30rem] w-[30rem] rounded-full bg-white/70 blur-3xl sm:bottom-[-18rem] sm:left-[5%] sm:h-[38rem] sm:w-[38rem]"
-      />
-      <svg
-        aria-hidden="true"
-        className="splash-relationship-art pointer-events-none absolute -right-20 top-[8%] -z-10 h-[min(70vw,34rem)] w-[min(70vw,34rem)] text-[#2D7D7A] opacity-[0.13] sm:right-[8%] sm:top-[4%]"
-        viewBox="0 0 520 520"
-        fill="none"
-      >
-        <circle cx="206" cy="258" r="138" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="314" cy="258" r="138" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          className="splash-heartbeat"
-          d="M260 353c-7-6-79-61-79-112 0-27 20-46 45-46 16 0 28 8 34 21 7-13 19-21 35-21 25 0 45 19 45 46 0 51-72 106-80 112Z"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-[13%] left-[12%] -z-10 hidden h-3 w-3 rounded-full bg-[#2D7D7A]/30 sm:block"
-      />
-      <div className="splash-content relative z-10 flex w-full max-w-sm flex-col items-center gap-6">
-        <div className="splash-logo-mark splash-logo mb-2" style={{ color: T.teal }}>
-          <LogoIcon className="h-[100px] w-[100px]" />
+    <div className="landing min-h-dvh">
+      <header className="landing-header">
+        <div className="landing-container landing-nav">
+          <a href="#home" className="landing-brand"><LogoIcon className="landing-brand-mark" /><LogoLabel className="landing-brand-label" /></a>
+          <nav className="landing-nav-links" aria-label="Main navigation">
+            <a href="#how-it-works">How It Works</a><a href="#features">Features</a><a href="#membership">Membership</a><a href="#about">About</a>
+          </nav>
+          <div className="landing-nav-actions">
+            <button type="button" onClick={onSignIn}>Login</button>
+            <button type="button" className="landing-button landing-button-light" onClick={onGetStarted}>Get Started</button>
+          </div>
         </div>
-        <LogoLabel className="splash-wordmark h-auto w-[229px]" />
-        <p className="text-xl font-semibold text-center" style={{ color: T.teal }}>
-          Real Dates, Real Values, No Noise.
-        </p>
-        <div className="flex flex-col gap-3 w-full mt-6">
-          <button
-            onClick={onGetStarted}
-            className="w-full py-4 rounded-xl text-base font-semibold transition-all duration-200 cursor-pointer hover:-translate-y-px"
-            style={{ backgroundColor: T.teal, color: T.cream }}
-          >
-            Get Started
-          </button>
-          <button
-            onClick={onSignIn}
-            className="w-full py-4 rounded-xl text-base font-semibold transition-all duration-200 cursor-pointer hover:-translate-y-px"
-            style={{
-              backgroundColor: "transparent",
-              color: T.teal,
-              border: `2px solid ${T.teal}`,
-            }}
-          >
-            Sign In
-          </button>
+      </header>
+
+      <main id="home">
+        <section className="landing-hero">
+          <div className="landing-hero-copy">
+            <div className="landing-hero-inner">
+              <p className="landing-eyebrow landing-gold">PRIVATE • ELITE • VALUE-BASED</p>
+              <h1>Real Dates,<br />Real Values,<br /><em>No Noise.</em></h1>
+              <p className="landing-hero-description">Courtium is a private matchmaking community for people who date with intention where shared values, respect and real compatibility lead to meaningful, in-person connections.</p>
+              <div className="landing-hero-actions">
+                <button type="button" className="landing-button landing-button-light" onClick={onGetStarted}>Get Started <span aria-hidden="true">→</span></button>
+                <a className="landing-button landing-button-outline" href="#how-it-works"><span aria-hidden="true">▷</span> How It Works</a>
+              </div>
+            </div>
+          </div>
+          <img className="landing-hero-image" src={homeHero} alt="A smiling couple sharing a moment together" />
+        </section>
+
+        <section id="about" className="landing-pillars">
+          <div className="landing-container">
+            <div className="landing-section-intro">
+              <div><p className="landing-eyebrow">OUR PILLARS</p><h2>Five principles.<br /><em>One standard.</em></h2></div>
+              <p>Everything we build — and everyone we admit — is held to these five commitments.</p>
+            </div>
+            <div className="landing-pillar-grid">
+              {HOME_PILLARS.map((pillar) => <article className="landing-pillar" key={pillar.title}><div className="landing-pillar-icon"><HomeIcon name={pillar.icon} /></div><h3>{pillar.title}</h3><p>{pillar.description}</p></article>)}
+            </div>
+          </div>
+        </section>
+
+        <section id="how-it-works" className="landing-how">
+          <div className="landing-container">
+            <div className="landing-section-intro landing-how-intro">
+              <div><p className="landing-eyebrow">HOW IT WORKS</p><h2>From sign-up to <em>second date.</em></h2></div>
+              <p>Six simple steps, designed to take you from a profile to a proper evening together.</p>
+            </div>
+            <div className="landing-step-grid">
+              {HOME_STEPS.map((step, index) => <article className="landing-step" key={step.number}>
+                <div className="landing-step-art"><span className="landing-step-number">{step.number}</span><div className="landing-step-icon"><HomeIcon name={["account", "membership", "questionnaire", "matching", "date", "heart"][index]} /></div></div>
+                <h3>{step.title}</h3><p>{step.description}</p>
+              </article>)}
+            </div>
+          </div>
+        </section>
+
+        <section id="features" className="landing-features">
+          <div className="landing-container landing-features-inner">
+            <img src={homeDate} alt="A couple talking over coffee" loading="lazy" />
+            <div><h2>A better way to date.</h2><div className="landing-feature-grid">
+              <article><h3>Private &amp; Curated</h3><p>A respectful, members-only community.</p></article>
+              <article><h3>Value-Based Matching</h3><p>Go beyond looks — meet people who align with your values and preferences.</p></article>
+              <article><h3>Intentional Connection</h3><p>Real conversations, real dates, and a chance of something lasting.</p></article>
+            </div></div>
+          </div>
+        </section>
+
+        <section className="landing-testimonials">
+          <div className="landing-container landing-testimonial-grid">
+            <div><h2>What our<br /><em>members say.</em></h2><p className="landing-sample-label">Illustrative examples</p></div>
+            <blockquote><span aria-hidden="true">“</span><p>Courtium feels different — intentional, respectful and refreshingly real. I finally met someone who shares my values.</p><footer>Tolu A.<small>Courtium Member</small></footer></blockquote>
+            <blockquote><span aria-hidden="true">“</span><p>The process is clear, the community is high quality, and the dates feel natural. It’s dating with purpose.</p><footer>Daniel O.<small>Courtium Member</small></footer></blockquote>
+          </div>
+        </section>
+
+        <section id="membership" className="landing-cta">
+          <div className="landing-cta-copy"><div><h2>Ready for something <em>real?</em></h2><p>Find a community for dating with intention.</p><button type="button" className="landing-button landing-button-light" onClick={onGetStarted}>Get Started <span aria-hidden="true">→</span></button></div></div>
+          <img src={homeSunset} alt="A couple watching the sunset together" loading="lazy" />
+        </section>
+      </main>
+
+      <footer id="contact" className="landing-footer">
+        <div className="landing-container landing-footer-grid">
+          <div><a href="#home" className="landing-brand"><LogoIcon className="landing-brand-mark" /><LogoLabel className="landing-brand-label" /></a><p className="landing-footer-tagline">Real Dates, Real Values, No Noise.</p></div>
+          <div><h3>How It Works</h3><a href="#how-it-works">Our Process</a><a href="#features">Features</a><a href="#membership">Membership</a></div>
+          <div><h3>Company</h3><a href="#about">About Courtium</a><a href="#contact">Contact</a><p>Contact details coming soon.</p></div>
+          <div><h3>Join the private list</h3><p>Coming soon.</p></div>
         </div>
-      </div>
+        <div className="landing-footer-bottom"><div className="landing-container">© {new Date().getFullYear()} Courtium. All rights reserved.</div></div>
+      </footer>
     </div>
   )
 }
@@ -995,7 +1135,7 @@ const COMMUNITY_QUESTIONS: Question[] = [
   {
     id: "timeline",
     text: "With the right person, how soon are you looking to settle down?",
-    options: ["6 months", "1 year +", "Over 2 years"],
+    options: ["Within the next 1 year", "Within the next 2-3 years", "Over 3 years"],
   },
 ]
 
@@ -1234,15 +1374,13 @@ function CommunityQuestionsScreen({
 // ── Screen 5: Sign Up ─────────────────────────────────────────────────────
 
 function SignUpScreen({
-  onShowOverlay,
+  onSignedIn,
   onSignIn,
 }: {
-  onShowOverlay?: (
-    destination: "payment" | "payment-female" | "payment-27-37",
-  ) => void
+  onSignedIn: () => void
   onSignIn?: () => void
 }) {
-  const { firstName, surname, gender, dateOfBirth, saveProgress } = useProgress()
+  const { firstName, surname, gender, dateOfBirth } = useProgress()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [focused, setFocused] = useState<string | null>(null)
@@ -1338,7 +1476,14 @@ function SignUpScreen({
       return
     }
 
-    setShowVerificationModal(true)
+    if (data.session) {
+      onSignedIn()
+    } else {
+      setShowVerificationModal(true)
+    }
+  } catch (error) {
+    console.error("signUp failed:", error)
+    setAuthError("Could not create account right now. Please try again.")
   } finally {
     setIsSubmitting(false)
   }
@@ -1540,12 +1685,16 @@ function SignUpScreen({
 function LoginScreen({
   onBack,
   onProceedToOverlay,
+  onSignedIn,
 }: {
   onBack: () => void
   onProceedToOverlay: (destination: string) => void
+  onSignedIn?: () => void
 }) {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  const passwordPreviewTimer = useRef<number | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [submitAttempted, setSubmitAttempted] = useState(false)
@@ -1555,18 +1704,35 @@ function LoginScreen({
   const [cooldownMs, setCooldownMs] = useState(0)
 
   useEffect(() => {
-  if (!nextAllowedLoginAt) return
-  const tick = () => {
-    const left = Math.max(0, nextAllowedLoginAt - Date.now())
-    setCooldownMs(left)
-    if (left === 0) setNextAllowedLoginAt(0)
-  }
-  tick()
-  const id = window.setInterval(tick, 250)
-  return () => window.clearInterval(id)
-}, [nextAllowedLoginAt])
+    return () => {
+      if (passwordPreviewTimer.current !== null) {
+        window.clearTimeout(passwordPreviewTimer.current)
+      }
+    }
+  }, [])
 
- 
+  const previewPassword = () => {
+    if (passwordPreviewTimer.current !== null) {
+      window.clearTimeout(passwordPreviewTimer.current)
+    }
+    setPasswordVisible(true)
+    passwordPreviewTimer.current = window.setTimeout(() => {
+      setPasswordVisible(false)
+      passwordPreviewTimer.current = null
+    }, 2000)
+  }
+
+  useEffect(() => {
+    if (!nextAllowedLoginAt) return
+    const tick = () => {
+      const left = Math.max(0, nextAllowedLoginAt - Date.now())
+      setCooldownMs(left)
+      if (left === 0) setNextAllowedLoginAt(0)
+    }
+    tick()
+    const id = window.setInterval(tick, 250)
+    return () => window.clearInterval(id)
+  }, [nextAllowedLoginAt])
 
   const emailError = !email.trim()
     ? "Email address is required"
@@ -1609,49 +1775,70 @@ function LoginScreen({
       backgroundColor: "#F8FBFB",
     }
   }
-  if (isSubmitting) return
+
   const handleSubmit = async () => {
-  if (isSubmitting) return
-  if (nextAllowedLoginAt && Date.now() < nextAllowedLoginAt) {
-    const secs = Math.ceil((nextAllowedLoginAt - Date.now()) / 1000)
-    setAuthError(`Please wait ${secs}s before trying again.`)
-    return
-  }
+    if (isSubmitting) return
 
-  setSubmitAttempted(true)
-  setAuthError(null)
-  if (emailError || passwordError) return
-
-  setIsSubmitting(true)
-  try {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-
-    if (error || !data.user) {
-      const msg = String(error?.message || "").toLowerCase()
-
-      if (msg.includes("too many") || msg.includes("rate limit")) {
-        setNextAllowedLoginAt(Date.now() + 60_000)
-        setCooldownMs(60_000)
-        setAuthError("Too many attempts. Please wait a minute and try again.")
-      } else if (msg.includes("invalid login credentials")) {
-        setAuthError("Incorrect email or password.")
-      } else if (msg.includes("email not confirmed")) {
-        setAuthError("Please verify your email before signing in.")
-      } else {
-        setAuthError("Could not sign in right now. Please try again.")
-      }
+    if (nextAllowedLoginAt && Date.now() < nextAllowedLoginAt) {
+      const secs = Math.ceil((nextAllowedLoginAt - Date.now()) / 1000)
+      setAuthError(`Please wait ${secs}s before trying again.`)
       return
     }
 
-    // Routing is handled by AppRouter's SIGNED_IN listener (hydrateAndRoute).
-    return
-  } finally {
-    setIsSubmitting(false)
+    setSubmitAttempted(true)
+    setAuthError(null)
+    if (emailError || passwordError) return
+
+    setIsSubmitting(true)
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+
+      if (error || !data.user) {
+        const msg = String(error?.message || "").toLowerCase()
+        if (msg.includes("too many") || msg.includes("rate limit") || msg.includes("too many requests")) {
+          const until = Date.now() + 60_000
+          setNextAllowedLoginAt(until)
+          setCooldownMs(60_000)
+          setAuthError("Too many attempts. Please wait a minute and try again.")
+        } else if (msg.includes("invalid login credentials")) {
+          setAuthError("Incorrect email or password.")
+        } else if (msg.includes("email not confirmed")) {
+          setAuthError("Please verify your email before signing in.")
+        } else {
+          setAuthError("Could not sign in right now. Please try again.")
+        }
+        setIsSubmitting(false)
+        return
+      }
+
+      // Success: show loader continuously until AppRouter hydrates and remounts next screen
+      onSignedIn?.()
+      return
+    } catch (err) {
+      console.error("signin failed:", err)
+      setAuthError("Could not sign in right now. Please try again.")
+      setIsSubmitting(false)
+      return
+    }
   }
 
-}
   return (
     <AppShell>
+      {isSubmitting && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center"
+          style={{ background: APP_BACKGROUND }}
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <div
+            className="h-12 w-12 animate-spin rounded-full border-4 border-[#d9e9e7] border-t-[#147b86]"
+            role="status"
+            aria-label="Signing in"
+          />
+        </div>
+      )}
+
       <div
         className="signup-card relative isolate w-full max-w-lg overflow-hidden rounded-[26px] border border-white/80 p-5 shadow-[0_24px_70px_rgba(31,95,92,0.2)] sm:rounded-[30px] sm:p-10"
         style={{
@@ -1678,10 +1865,6 @@ function LoginScreen({
           <h2 className="text-balance text-center text-[25px] font-bold leading-tight tracking-[-0.04em] sm:text-[30px]" style={{ color: T.headingDark }}>
             Sign in to your account
           </h2>
-
-          <p className="mx-auto mb-7 mt-2 max-w-[34ch] text-balance text-center text-[13px] leading-relaxed text-[#4A6B6F] sm:mb-8 sm:mt-3 sm:text-sm">
-            Continue your Courtium onboarding.
-          </p>
 
           <div className="flex flex-col gap-4 sm:gap-5">
             <div>
@@ -1711,18 +1894,32 @@ function LoginScreen({
               <FieldLabel>
                 Password <span style={{ color: "#DC2626" }}>*</span>
               </FieldLabel>
-              <input
-                type="password"
-                placeholder="Your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onFocus={() => setFocused("password")}
-                onBlur={() => {
-                  setFocused(null)
-                  setTouched((t) => ({ ...t, password: true }))
-                }}
-                style={inputStyle("password", !!passwordError)}
-              />
+              <div className="relative">
+                <input
+                  type={passwordVisible ? "text" : "password"}
+                  placeholder="Your password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  onFocus={() => setFocused("password")}
+                  onBlur={() => {
+                    setFocused(null)
+                    setTouched((t) => ({ ...t, password: true }))
+                  }}
+                  style={{ ...inputStyle("password", !!passwordError), paddingRight: 56 }}
+                />
+                <button
+                  type="button"
+                  aria-label="Show password for two seconds"
+                  onClick={previewPassword}
+                  className="absolute inset-y-0 right-1 flex w-12 items-center justify-center rounded-lg text-[#4A6B6F] hover:text-[#147b86] focus-visible:outline-2 focus-visible:outline-[#147b86]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </button>
+              </div>
               {showErr("password", passwordError) && (
                 <p className="text-xs mt-1 px-1" style={{ color: "#DC2626" }}>
                   {passwordError}
@@ -1735,7 +1932,8 @@ function LoginScreen({
             <button
               type="button"
               onClick={onBack}
-              className="flex-1 rounded-xl border-2 border-[#147b86] px-4 py-3 text-sm font-bold text-[#147b86] hover:bg-[#eefafa]"
+              disabled={isSubmitting}
+              className="flex-1 rounded-xl border-2 border-[#147b86] px-4 py-3 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-60"
             >
               Back
             </button>
@@ -1751,12 +1949,13 @@ function LoginScreen({
                   ? `Try again in ${Math.max(1, Math.ceil(cooldownMs / 1000))}s`
                   : "Sign in"}
             </button>
-            {authError && (
+          </div>
+
+          {authError && (
             <p className="mt-3 text-center text-sm" style={{ color: "#DC2626" }}>
               {authError}
             </p>
           )}
-          </div>
         </div>
       </div>
     </AppShell>
@@ -1864,17 +2063,396 @@ function DashboardNavIcon({ item }: { item: string }) {
   )
 }
 
+function formatLastActivity(iso: string | null) {
+  if (!iso) return null
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return null
+  const mins = Math.floor((Date.now() - then) / 60000)
+  if (mins < 1) return "just now"
+  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"} ago`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs} hour${hrs === 1 ? "" : "s"} ago`
+  const days = Math.floor(hrs / 24)
+  if (days < 7) return `${days} day${days === 1 ? "" : "s"} ago`
+  return new Date(iso).toLocaleDateString()
+}
+
+type RecommendationRecord = {
+  candidate_user_id: string
+  first_name: string | null
+  surname: string | null
+  gender: string | null
+  age: number | null
+  profile_photo_url: string | null
+  location_state: string | null
+  location_lga: string | null
+  origin_state: string | null
+  origin_lga: string | null
+  religion: string | null
+  partner_religion_preference: string | null
+  preferred_partner_religion: string | null
+  preferred_partner_age_range: string | null
+  additional_answers: Record<string, string | string[]> | null
+  user_fit_score: number
+  candidate_fit_score: number
+  status: "new" | "invited" | "accepted"
+  sandbox_verified: boolean
+}
+
+async function loadMyRecommendations(): Promise<RecommendationRecord[]> {
+  const [recommendations, verified] = await Promise.all([
+    supabase.rpc("get_my_ideal_recommendations"),
+    supabase.rpc("get_my_sandbox_verified_recommendations"),
+  ])
+  if (recommendations.error) throw recommendations.error
+  if (verified.error) throw verified.error
+  const verifiedIds = new Set((verified.data ?? []).map((row: { candidate_user_id: string }) => row.candidate_user_id))
+  return (recommendations.data ?? []).map((row: RecommendationRecord) => ({
+    ...row,
+    sandbox_verified: verifiedIds.has(row.candidate_user_id),
+  }))
+}
+
+function SandboxVerifiedBadge() {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full bg-[#e8f3f4] px-2 py-1 text-xs font-bold text-[#147b86]"
+      title="Sandbox test verification only; not proof of identity"
+    >
+      <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+        <path fillRule="evenodd" d="M10 1.5 12.2 3l2.7.1.9 2.5L18 7.3l-.7 2.6.7 2.7-2.2 1.7-.9 2.5-2.7.1L10 18.5l-2.2-1.6-2.7-.1-.9-2.5L2 12.6l.7-2.7L2 7.3l2.2-1.7.9-2.5L7.8 3 10 1.5Zm3.2 6.7a.75.75 0 0 0-1.1-1L9 10.6 7.9 9.5a.75.75 0 0 0-1.1 1.1l1.7 1.6a.75.75 0 0 0 1.1 0l3.6-4Z" clipRule="evenodd" />
+      </svg>
+      Test verified
+      <span className="sr-only"> (sandbox only; not proof of identity)</span>
+    </span>
+  )
+}
+
+async function runRecommendationAction(
+  action: "invite" | "not_interested" | "accept" | "decline",
+  candidateUserId: string,
+) {
+  const { data, error } = await supabase.functions.invoke("recommendation-action", {
+    body: { action, candidateUserId },
+  })
+  if (error) throw error
+  if (data?.error) {
+    const failure = new Error(data.error)
+    failure.name = data.actionCompleted ? "CompletedActionNotificationError" : "RecommendationActionError"
+    throw failure
+  }
+  return data
+}
+
+function MatchingStatusControl() {
+  const [inRelationship, setInRelationship] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let active = true
+    supabase.rpc("get_my_matching_status").then(({ data, error }) => {
+      if (!active) return
+      if (error) {
+        console.error("Matching status load failed:", error)
+        setError("Could not load your matching status.")
+      } else {
+        setInRelationship(data)
+      }
+    })
+    return () => { active = false }
+  }, [])
+
+  const updateStatus = async (next: boolean) => {
+    setBusy(true)
+    setError("")
+    const { error } = await supabase.rpc("set_my_matching_status", {
+      p_in_relationship: next,
+    })
+    if (error) {
+      console.error("Matching status update failed:", error)
+      setError("Could not update your matching status. Please try again.")
+    } else {
+      setInRelationship(next)
+    }
+    setBusy(false)
+  }
+
+  return (
+    <section className="mb-5 rounded-[18px] border border-[#d9e3e7] bg-white p-5">
+      <h2 className="font-bold text-[#183d4d]">Matching status</h2>
+      {inRelationship !== null && (
+        <>
+          <p className="mt-2 text-sm text-[#4A6B6F]">
+            {inRelationship
+              ? "You are in a relationship and excluded from new matching."
+              : "You are available for matching unless you have an upcoming confirmed date."}
+          </p>
+          <button type="button" disabled={busy} onClick={() => updateStatus(!inRelationship)}
+            className="mt-3 rounded-xl border border-[#147b86] px-4 py-2 text-sm font-bold text-[#147b86] disabled:opacity-50">
+            {inRelationship ? "Relationship ended — resume matching" : "I'm in a relationship — pause matching"}
+          </button>
+        </>
+      )}
+      {error && <p role="alert" className="mt-2 text-sm text-[#b42318]">{error}</p>}
+    </section>
+  )
+}
+
+type MatchingAuditRow = {
+  run_date: string
+  male_user_id: string
+  female_user_id: string
+  male_first_name: string | null
+  female_first_name: string | null
+  male_fit_score: number
+  female_fit_score: number
+  male_score_breakdown: Record<string, number>
+  female_score_breakdown: Record<string, number>
+  passed_preferences: boolean
+  passed_threshold: boolean
+}
+
+function MatchingAuditPage({ onBack }: { onBack: () => void }) {
+  const [rows, setRows] = useState<MatchingAuditRow[]>([])
+  const [runs, setRuns] = useState<{ run_date: string; scored_pairs: number; passed_pairs: number }[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      supabase.rpc("get_matching_audit"),
+      supabase.rpc("get_matching_audit_runs"),
+    ]).then(([audit, summaries]) => {
+      if (!active) return
+      if (audit.error || summaries.error) {
+        console.error("Matching audit load failed:", audit.error || summaries.error)
+        setError("Could not load the matching audit. Staff access is required.")
+      } else {
+        setRows(audit.data ?? [])
+        setRuns(summaries.data ?? [])
+      }
+      setLoading(false)
+    })
+    return () => { active = false }
+  }, [])
+  return (
+    <div className="mx-auto w-full max-w-[900px]">
+      <button type="button" onClick={onBack} className="mb-5 text-sm font-bold text-[#147b86] hover:underline">Back</button>
+      <h1 className="text-2xl font-bold text-[#183d4d]">Matching audit</h1>
+      <p className="mt-2 text-sm text-[#4A6B6F]">Results are available here for 48 hours after the weekly run.</p>
+      {loading && <p className="mt-4 text-sm">Loading audit results…</p>}
+      {error && <p role="alert" className="mt-4 text-sm text-[#b42318]">{error}</p>}
+      {!loading && !error && runs.length === 0 && <p className="mt-4 text-sm">No audit results are currently available.</p>}
+      {runs.map((run) => (
+        <p key={run.run_date} className="mt-4 rounded-xl border border-[#d9e3e7] bg-white p-4 text-sm text-[#315b68]">
+          {run.run_date}: {run.scored_pairs} pairs scored; {run.passed_pairs} eligible for recommendation.
+        </p>
+      ))}
+      <div className="mt-4 space-y-3">
+        {rows.map((row) => (
+          <section key={`${row.run_date}-${row.male_user_id}-${row.female_user_id}`} className="rounded-xl border border-[#d9e3e7] bg-white p-5 text-sm text-[#315b68]">
+            <h2 className="font-bold text-[#183d4d]">{row.male_first_name || row.male_user_id} / {row.female_first_name || row.female_user_id} — {row.run_date}</h2>
+            <p className="mt-2">Stage 1: male score {row.male_fit_score}%, female score {row.female_fit_score}%.</p>
+            <p className="mt-1">Recommendation eligibility: {row.passed_preferences && row.passed_threshold ? "eligible" : "not eligible"} at the time of this run.</p>
+            <details className="mt-2">
+              <summary className="cursor-pointer">Score breakdowns and user IDs</summary>
+              <p className="mt-2 break-all">Male: {row.male_user_id}</p>
+              <pre className="overflow-auto text-xs">{JSON.stringify(row.male_score_breakdown, null, 2)}</pre>
+              <p className="mt-2 break-all">Female: {row.female_user_id}</p>
+              <pre className="overflow-auto text-xs">{JSON.stringify(row.female_score_breakdown, null, 2)}</pre>
+            </details>
+          </section>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function DashboardScreen({
+  onOpenHome,
+  onOpenProfile,
   onOpenQuestionnaire,
+  onOpenRecommendations,
+  onOpenDates,
+  onOpenLocation,
+  onOpenReport,
+  onOpenMatchingAudit,
+  onOpenSelfie,
   onSignOut,
+  navOpen,
+  onNavOpenChange,
+  pageContent,
+  activePage = "Home",
 }: {
+  onOpenHome?: () => void
+  onOpenProfile?: () => void
   onOpenQuestionnaire?: () => void
+  onOpenRecommendations?: () => void
+  onOpenDates?: () => void
+  onOpenLocation?: () => void
+  onOpenReport?: () => void
+  onOpenMatchingAudit?: () => void
+  onOpenSelfie?: () => void
   onSignOut: () => void
+  navOpen?: boolean
+  onNavOpenChange?: React.Dispatch<React.SetStateAction<boolean>>
+  pageContent?: React.ReactNode
+  activePage?: string
 }) {
-  const { firstName, selectedPlan, questionnaireComplete, profilePhoto } = useProgress()
-  const [isNavOpen, setIsNavOpen] = useState(
+  const {
+  firstName,
+  authUserId,
+  gender,
+  selectedPlan,
+  questionnaireComplete,
+  profilePhoto,
+  questionnaireCurrentQuestion,
+  lastSavedAt,
+} = useProgress()
+const [recommendationCount, setRecommendationCount] = useState(0)
+const recommendationCountRef = useRef(0)
+const [recommendationLoadError, setRecommendationLoadError] = useState("")
+const [recommendationPromptDismissed, setRecommendationPromptDismissed] = useState(false)
+const [isMatchingStaff, setIsMatchingStaff] = useState(false)
+const [sandboxVerified, setSandboxVerified] = useState(false)
+const [verificationStatusError, setVerificationStatusError] = useState("")
+const [pendingDateBookings, setPendingDateBookings] = useState<DateBookingRecord[]>([])
+const [confirmedDateBookings, setConfirmedDateBookings] = useState<DateBookingRecord[]>([])
+const [dateNotificationError, setDateNotificationError] = useState("")
+const showDateNotifications =
+  !!authUserId && !pageContent && !!onOpenDates
+
+useEffect(() => {
+  setSandboxVerified(false)
+  setVerificationStatusError("")
+  if (!authUserId) return
+  let active = true
+  const refresh = async () => {
+    const { data, error } = await supabase.from("sandbox_identity_verifications")
+      .select("user_id").eq("user_id", authUserId).maybeSingle()
+    if (!active) return
+    if (error) {
+      console.error("Identity badge status load failed:", error)
+      setSandboxVerified(false)
+      setVerificationStatusError("Could not check your identity verification status.")
+    } else {
+      setSandboxVerified(!!data)
+      setVerificationStatusError("")
+    }
+  }
+  void refresh()
+  window.addEventListener("focus", refresh)
+  return () => {
+    active = false
+    window.removeEventListener("focus", refresh)
+  }
+}, [authUserId])
+
+useEffect(() => {
+  setPendingDateBookings([])
+  setConfirmedDateBookings([])
+  setDateNotificationError("")
+  if (!showDateNotifications) return
+
+  let active = true
+  let loading = false
+  const refresh = async () => {
+    if (loading) return
+    loading = true
+    try {
+      const bookings = await loadMyDateBookings()
+      if (active) {
+        setPendingDateBookings(bookings.filter((booking) => booking.status === "pending" && booking.my_role === "male"))
+        setConfirmedDateBookings(bookings.filter((booking) => booking.status === "confirmed" && booking.confirmed_date))
+        setDateNotificationError("")
+      }
+    } catch (error) {
+      console.error("Date notification load failed:", error)
+      if (active) setDateNotificationError("Could not check for soft-date requests. Please try again.")
+    } finally {
+      loading = false
+    }
+  }
+  const refreshWhenVisible = () => {
+    if (document.visibilityState === "visible") void refresh()
+  }
+
+  void refresh()
+  const interval = window.setInterval(refreshWhenVisible, 30000)
+  window.addEventListener("focus", refreshWhenVisible)
+  window.addEventListener("online", refreshWhenVisible)
+  document.addEventListener("visibilitychange", refreshWhenVisible)
+  return () => {
+    active = false
+    window.clearInterval(interval)
+    window.removeEventListener("focus", refreshWhenVisible)
+    window.removeEventListener("online", refreshWhenVisible)
+    document.removeEventListener("visibilitychange", refreshWhenVisible)
+  }
+}, [authUserId, showDateNotifications])
+
+useEffect(() => {
+  if (!authUserId) return
+  let active = true
+  supabase.rpc("is_matching_staff").then(({ data, error }) => {
+    if (!active) return
+    if (error) console.error("Staff access check failed:", error)
+    else setIsMatchingStaff(data === true)
+  })
+  return () => { active = false }
+}, [authUserId])
+
+useEffect(() => {
+  if (!authUserId || !questionnaireComplete) return
+  let active = true
+  let loading = false
+  recommendationCountRef.current = 0
+  const refresh = async () => {
+    if (loading) return
+    loading = true
+    const { data, error } = await supabase.rpc("get_my_recommendation_count")
+    loading = false
+    if (!active) return
+    if (error) {
+      console.error("Recommendation prompt load failed:", error)
+      setRecommendationLoadError("Recommendations are temporarily unavailable.")
+      return
+    }
+    const count = Number(data)
+    if (count > recommendationCountRef.current) setRecommendationPromptDismissed(false)
+    recommendationCountRef.current = count
+    setRecommendationCount(count)
+    setRecommendationLoadError("")
+  }
+  const refreshWhenVisible = () => {
+    if (document.visibilityState === "visible") void refresh()
+  }
+  void refresh()
+  const interval = window.setInterval(refreshWhenVisible, 30000)
+  window.addEventListener("focus", refreshWhenVisible)
+  window.addEventListener("online", refreshWhenVisible)
+  document.addEventListener("visibilitychange", refreshWhenVisible)
+  return () => {
+    active = false
+    window.clearInterval(interval)
+    window.removeEventListener("focus", refreshWhenVisible)
+    window.removeEventListener("online", refreshWhenVisible)
+    document.removeEventListener("visibilitychange", refreshWhenVisible)
+  }
+}, [authUserId, questionnaireComplete])
+
+const showResume =
+  !questionnaireComplete &&
+  typeof questionnaireCurrentQuestion === "number" &&
+  questionnaireCurrentQuestion > 0 &&
+  !!onOpenQuestionnaire
+const lastActivity = formatLastActivity(lastSavedAt)
+  const [localNavOpen, setLocalNavOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 768,
   )
+  const isNavOpen = navOpen ?? localNavOpen
+  const setIsNavOpen = onNavOpenChange ?? setLocalNavOpen
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const profileMenuRef = useRef<HTMLDivElement | null>(null)
 
@@ -1901,6 +2479,7 @@ function DashboardScreen({
     "My Questionnaire",
     "Recommendations",
     "Dates",
+    ...(isMatchingStaff ? ["Matching Audit"] : []),
     "Contact Us",
     "Location",
     "Report User",
@@ -1921,14 +2500,14 @@ function DashboardScreen({
             type="button"
             aria-label="Close navigation menu"
             onClick={() => setIsNavOpen(false)}
-            className="absolute inset-0 z-30 bg-[#173744]/35 md:hidden"
+            className="fixed inset-0 z-30 bg-[#173744]/35 md:hidden"
           />
         )}
 
         <aside
           id="dashboard-navigation"
           className={[
-            "absolute inset-y-0 left-0 z-40 w-[min(82vw,280px)] shrink-0 rounded-r-[22px] border-r border-[#d7e1e4] bg-[#f7fafa] px-3 py-4 shadow-xl transition-all duration-200 md:relative md:z-auto md:translate-x-0 md:rounded-none md:shadow-none",
+            "fixed inset-y-0 left-0 z-40 w-[min(82vw,280px)] shrink-0 overflow-y-auto overscroll-contain rounded-r-[22px] border-r border-[#d7e1e4] bg-[#f7fafa] px-3 py-4 shadow-xl transition-all duration-200 md:relative md:z-auto md:translate-x-0 md:overflow-visible md:overscroll-auto md:rounded-none md:shadow-none",
             isNavOpen
               ? "translate-x-0 md:w-[256px]"
               : "-translate-x-full border-r-0 px-0 py-0 md:w-16 md:border-r md:px-2 md:py-4",
@@ -1964,6 +2543,8 @@ function DashboardScreen({
                 "Home",
                 "Profile",
                 "My Questionnaire",
+                "Matching Audit",
+                "Report User",
                 "Sign Out",
               ].includes(item)
               const isLocked =
@@ -1974,18 +2555,47 @@ function DashboardScreen({
                   key={item}
                   type="button"
                   aria-label={`${isLocked ? "Locked " : ""}${item}`}
+                  aria-current={!isLocked && item === activePage ? "page" : undefined}
                   title={isNavOpen ? undefined : `${isLocked ? "Locked " : ""}${item}`}
                   onClick={() => {
                     if (isLocked) return
+                    setIsNavOpen(false)
+                    if (item === "Home" && onOpenHome) {
+                      onOpenHome()
+                      return
+                    }
+                    if (item === "Profile" && onOpenProfile) {
+                      onOpenProfile()
+                      return
+                    }
                     if (item === "My Questionnaire" && onOpenQuestionnaire) {
                       onOpenQuestionnaire()
+                      return
+                    }
+                    if (item === "Recommendations" && onOpenRecommendations) {
+                      onOpenRecommendations()
+                      return
+                    }
+                    if (item === "Dates" && onOpenDates) {
+                      onOpenDates()
+                      return
+                    }
+                    if (item === "Location" && onOpenLocation) {
+                      onOpenLocation()
+                      return
+                    }
+                    if (item === "Report User" && onOpenReport) {
+                      onOpenReport()
+                      return
+                    }
+                    if (item === "Matching Audit" && onOpenMatchingAudit) {
+                      onOpenMatchingAudit()
                       return
                     }
                     if (item === "Sign Out") {
                       onSignOut()
                       return
                     }
-                    setIsNavOpen(false)
                   }}
                   disabled={isLocked}
                   className={[
@@ -1994,7 +2604,7 @@ function DashboardScreen({
                     isLocked
                       ? 'cursor-not-allowed text-[#9aa9ad] opacity-60'
                       : 'text-[#21495a] hover:bg-[#edf5f6]',
-                    !isLocked && item === 'Home'
+                    !isLocked && item === activePage
                       ? 'bg-[#e8f3f5] font-bold text-[#147b86]'
                       : '',
                   ].join(' ')}
@@ -2039,7 +2649,7 @@ function DashboardScreen({
               <nav className="hidden md:flex items-center gap-5 text-[11px] font-bold text-[#183d4d]">
                 <a href="#home">Home</a>
                 <a className="hidden lg:inline" href="#contact">Contact us</a>
-                <a className="hidden lg:inline" href="#report">Report user</a>
+                <button type="button" className="hidden lg:inline" onClick={onOpenReport}>Report user</button>
                 <button type="button" onClick={onSignOut} className="text-inherit hidden lg:inline">Sign Out</button>
               </nav>
 
@@ -2074,11 +2684,21 @@ function DashboardScreen({
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => { setProfileMenuOpen(false); }}
+                        onClick={() => { setProfileMenuOpen(false); onOpenProfile?.() }}
                         className="w-full text-left px-4 py-2 text-sm text-[#1c4050] hover:bg-[#f1f6f7]"
                       >
                         Profile
                       </button>
+                      {onOpenSelfie && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => { setProfileMenuOpen(false); onOpenSelfie() }}
+                          className="w-full text-left px-4 py-2 text-sm text-[#1c4050] hover:bg-[#f1f6f7]"
+                        >
+                          {profilePhoto ? "Change selfie" : "Upload selfie"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         role="menuitem"
@@ -2103,13 +2723,60 @@ function DashboardScreen({
           </header>
 
           <main className="flex-1 overflow-auto px-4 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-8 sm:pb-24 md:px-9 md:pb-8">
-            <div className="mx-auto w-full max-w-[900px]">
+            {pageContent ?? <div className="mx-auto w-full max-w-[900px]">
+              <div aria-live="polite">
+                {pendingDateBookings.length > 0 && (
+                  <section className="mb-5 flex flex-col gap-4 rounded-[18px] border border-[#70b3b7] bg-[#e8f8f6] p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="text-base font-bold text-[#183d4d]">Soft date awaiting your confirmation</h2>
+                      <ul className="mt-2 space-y-1 text-sm text-[#315b68]">
+                        {pendingDateBookings.map((booking) => (
+                          <li key={booking.id}>{booking.other_first_name || "Your match"} has sent you a soft-date request.</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <button type="button" onClick={onOpenDates} className="h-10 shrink-0 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73]">
+                      Confirm soft date
+                    </button>
+                  </section>
+                )}
+              </div>
+              {dateNotificationError && (
+                <p role="alert" className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  {dateNotificationError} <button type="button" onClick={onOpenDates} className="font-bold underline">Open Dates</button>
+                </p>
+              )}
+              {confirmedDateBookings.map((booking) => (
+                <SoftDateGuidance key={booking.id} booking={booking} onOpenReport={onOpenReport} />
+              ))}
+              {questionnaireComplete && <DatePushSettings />}
+              <MatchingStatusControl />
               <h1 className="text-[24px] font-bold tracking-[-0.04em] text-[#183d4d] sm:text-[27px]">
                 {firstName ? `Welcome ${firstName}` : "Welcome"}
               </h1>
+              {sandboxVerified && <div className="mt-2"><SandboxVerifiedBadge /></div>}
+              {verificationStatusError && <p role="alert" className="mt-2 text-sm text-red-700">{verificationStatusError}</p>}
               <p className="mt-1 text-[13px] leading-5 text-[#7892a0]">
                 Your Courtium journey continues here.
               </p>
+
+              {onOpenSelfie && (
+                <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[#d9e3e7] bg-white p-5">
+                  <div>
+                    <h2 className="text-[15px] font-bold text-[#1c4050]">Profile photo</h2>
+                    <p className="mt-1 text-[13px] text-[#7892a0]">
+                      {profilePhoto ? "Update your selfie whenever you need to." : "Add a selfie to your profile."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenSelfie}
+                    className="rounded-[9px] border border-[#147b86] px-4 py-2 text-sm font-bold text-[#147b86] hover:bg-[#eefafa]"
+                  >
+                    {profilePhoto ? "Change selfie" : "Upload selfie"}
+                  </button>
+                </section>
+              )}
 
               <section className="mt-6 rounded-[15px] border border-[#d9e3e7] bg-white p-5 sm:mt-7 sm:px-6 sm:py-5">
                 <h2 className="text-[17px] font-bold text-[#1c4050] sm:text-[18px]">Welcome to Courtium</h2>
@@ -2117,7 +2784,59 @@ function DashboardScreen({
                   Complete your onboarding steps to unlock your full dashboard experience.
                 </p>
               </section>
-
+              {recommendationLoadError && (
+                <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  {recommendationLoadError}
+                </p>
+              )}
+              {recommendationCount > 0 && !recommendationPromptDismissed && (
+                <section className="mt-4 flex flex-col gap-3 rounded-[15px] border border-[#70b3b7] bg-[#f0fbfa] p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                  <div>
+                    <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">
+                      You have a partner recommendation(s)
+                    </h2>
+                    <p className="mt-1 text-[12px] leading-5 text-[#4A6B6F]">
+                      {recommendationCount} waiting for your response.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <button
+                      type="button"
+                      onClick={onOpenRecommendations}
+                      className="h-10 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]"
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecommendationPromptDismissed(true)}
+                      className="h-10 rounded-[9px] border border-[#147b86] px-5 text-[13px] font-bold text-[#147b86] hover:bg-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </section>
+              )}
+                {showResume && (
+                <section className="mt-4 flex flex-col gap-3 rounded-[15px] border border-[#70b3b7] bg-[#f0fbfa] p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                  <div>
+                    <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">
+                      Pick up where you left off
+                    </h2>
+                    <p className="mt-1 text-[12px] leading-5 text-[#4A6B6F]">
+                      Your questionnaire is in progress. You stopped at question {questionnaireCurrentQuestion}
+                      {lastActivity ? ` · Last activity ${lastActivity}` : ""}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenQuestionnaire}
+                    className="h-10 shrink-0 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]"
+                  >
+                    Resume
+                  </button>
+                </section>
+              )}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <section className="min-h-[132px] rounded-[15px] border border-[#d9e3e7] bg-white p-5 sm:min-h-[168px] sm:px-6 sm:py-5">
                   <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">Your membership</h2>
@@ -2139,13 +2858,8 @@ function DashboardScreen({
                   <p className="mt-3 text-[12px] leading-5 text-[#7892a0]">After payment, continue to your questionnaire.</p>
                 </section>
               </div>
-
-              <section className="mx-auto mt-4 max-w-[560px] rounded-[15px] border border-[#e5ecee] bg-white p-5 sm:px-6 sm:py-6">
-                <h2 className="max-w-[440px] text-[19px] font-bold leading-[1.2] tracking-[-0.04em] text-[#183d4d] sm:text-[21px]">Let’s get to know more about you and your desired partner</h2>
-                <p className="mt-2 text-[12px] text-[#7892a0]">This will take about 10 minutes to complete.</p>
-                <button type="button" onClick={onOpenQuestionnaire} disabled={!onOpenQuestionnaire} className="mt-4 h-11 w-full rounded-[9px] bg-[#147b86] text-[13px] font-bold text-white transition-colors hover:bg-[#106b73] sm:w-[177px]">Continue</button>
-              </section>
-            </div>
+              {/* SNIPPET FOR This will take about 10 minutes to complete */}
+            </div>}
           </main>
         </div>
       </div>
@@ -2197,13 +2911,13 @@ const ADDITIONAL_QUESTIONNAIRE_QUESTIONS = [
   },
   {
     id: "preferredBodySizeNeckToWaist",
-    text: "What is the strong preference you are looking for? We won’t match you with anyone that doesn’t fit your preference — Body size from neck to waist",
+    text: "What is the strong preference you are looking for? — Body size from neck to waist",
     options: ["Small", "Medium", "Large", "XL", "XXL+"],
     showWhen: { questionId: "bodyTypePreference", values: ["Yes"] },
   },
   {
     id: "preferredBodySizeWaistToAnkle",
-    text: "What is the strong preference you are looking for? We won’t match you with anyone that doesn’t fit your preference — Body size from waist to ankle",
+    text: "What is the strong preference you are looking for? — Body size from waist to ankle",
     options: ["Small", "Medium", "Large", "XL", "XXL+"],
     showWhen: { questionId: "bodyTypePreference", values: ["Yes"] },
   },
@@ -2219,7 +2933,7 @@ const ADDITIONAL_QUESTIONNAIRE_QUESTIONS = [
   },
   {
     id: "preferredPartnerHeight",
-    text: "What is the strong preference you are looking for? We won’t match you with anyone that doesn’t fit your preference — Desired Partner’s Height",
+    text: "What is the strong preference you are looking for? — Desired Partner’s Height",
     options: ["Below 150cm", "150cm - 159cm", "161 cm - 170cm", "170cm+"],
     showWhen: { questionId: "heightPreference", values: ["Yes"] },
   },
@@ -2344,6 +3058,7 @@ function SummaryModal({
     questionnaireAdditionalAnswers,
     setLockedUntil,
     setQuestionnaireComplete,
+    saveProgress,
   } = useProgress()
 
   const [stage, setStage] = useState<null | "confirm" | "saved">(null)
@@ -2478,12 +3193,15 @@ function SummaryModal({
                 <button
                   type="button"
                   onClick={() => {
-                    const lockDate = new Date()
-                    lockDate.setMonth(lockDate.getMonth() + 3)
-                    setLockedUntil(lockDate.toISOString())
-                    setQuestionnaireComplete(true)
-                    setStage("saved")
-                  }}
+                  const lockDate = new Date()
+                  lockDate.setMonth(lockDate.getMonth() + 3)
+                  setLockedUntil(lockDate.toISOString())
+                  setQuestionnaireComplete(true)
+                  setStage("saved")
+                  saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
+                    console.error("saveProgress (lock) failed:", e),
+                  )
+                }}
                   className="w-full sm:w-auto rounded-[8px] bg-[#147b86] px-4 py-2 font-bold text-white hover:bg-[#106b73]"
                 >
                   Yes
@@ -2520,10 +3238,12 @@ function QuestionnaireScreen({
   onComplete,
   onLater,
   onSignOut,
+  preserveCompletionIfUnchanged = false,
 }: {
   onComplete: () => void
   onLater: () => void
   onSignOut: () => void
+  preserveCompletionIfUnchanged?: boolean
 }) {
   const {
     questionnaireLocation,
@@ -2540,6 +3260,7 @@ function QuestionnaireScreen({
     setPreferredPartnerAgeRange,
     questionnaireAdditionalAnswers,
     setQuestionnaireAdditionalAnswers,
+    questionnaireComplete,
     setQuestionnaireComplete,
     setLastSavedAt,
     lockedUntil,
@@ -2553,14 +3274,21 @@ function QuestionnaireScreen({
     setQuestionnaireShowLockedModal,
   } = useProgress()
 
+  const questionnaireSnapshot = JSON.stringify([
+    questionnaireLocation, questionnaireOrigin, questionnaireReligion,
+    partnerReligionPreference, preferredPartnerReligion, preferredPartnerAgeRange,
+    questionnaireAdditionalAnswers,
+  ])
+  const initialQuestionnaire = useRef({ complete: questionnaireComplete, snapshot: questionnaireSnapshot })
+
   useEffect(() => {
-    if (!lockedUntil) return
+    if (!lockedUntil || questionnaireShowSummary) return
     const now = Date.now()
     const lockTime = new Date(lockedUntil).getTime()
     if (!isNaN(lockTime) && lockTime > now) {
       setQuestionnaireShowLockedModal(true)
     }
-  }, [lockedUntil, setQuestionnaireShowLockedModal])
+  }, [lockedUntil, questionnaireShowSummary, setQuestionnaireShowLockedModal])
 
   const isLocationComplete =
     questionnaireLocation.state.trim() !== "" &&
@@ -2698,7 +3426,7 @@ function QuestionnaireScreen({
       case 4:
         return "Do you have a strong preference for a partner's religion?"
       case 5:
-        return "What is the strong preference you are looking for? We won’t match you with anyone that doesn’t fit your preference"
+        return "What is the strong preference you are looking for?"
       default:
         return "What is the preferred age range you are looking for in a partner?"
     }
@@ -2777,7 +3505,9 @@ function QuestionnaireScreen({
 
   const handleDoItLater = () => {
   setLastSavedAt(new Date().toISOString())
-  setQuestionnaireComplete(false)
+  if (!preserveCompletionIfUnchanged || !initialQuestionnaire.current.complete || initialQuestionnaire.current.snapshot !== questionnaireSnapshot) {
+    setQuestionnaireComplete(false)
+  }
   onLater() // navigate right away
   // fire-and-forget save, don't block the UI
   saveProgress({ resumeScreen: "dashboard" }).catch((err) =>
@@ -2801,26 +3531,26 @@ function QuestionnaireScreen({
                 : !isPreferredPartnerAgeRangeComplete
 
   const handlePrimaryAction = () => {
-    const visible = getVisibleQuestionNumbers()
-    const curIdx = visible.indexOf(currentQuestion)
-    const isLastVisible = curIdx === visible.length - 1
+  const visible = getVisibleQuestionNumbers()
+  const curIdx = visible.indexOf(currentQuestion)
+  const isLastVisible = curIdx === visible.length - 1
 
-    if (isLastVisible) {
-      if (!isPrimaryDisabled) {
-        ;(async () => {
-          await saveProgress({ resumeScreen: "questionnaire" })
-          setQuestionnaireShowSummary(true)
-        })()
-      }
-      return
-    }
+  setLastSavedAt(new Date().toISOString()) // updates progressRef synchronously
 
-    ;(async () => {
-      goToNext()
-      await saveProgress({ resumeScreen: "questionnaire" })
-    })()
+  if (isLastVisible) {
+    if (isPrimaryDisabled) return
+    setQuestionnaireShowSummary(true)
+    saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
+      console.error("saveProgress (finish) failed:", e),
+    )
+    return
   }
 
+  goToNext()
+  saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
+    console.error("saveProgress (next) failed:", e),
+  )
+}
   const visibleNumbers = getVisibleQuestionNumbers()
   const currentIdx = visibleNumbers.indexOf(currentQuestion)
   const prevQuestionNumber = currentIdx > 0 ? visibleNumbers[currentIdx - 1] : null
@@ -2920,7 +3650,7 @@ function QuestionnaireScreen({
                       : currentQuestion === 4
                         ? "Do you have a strong preference for a partner's religion?"
                         : needsPreferredReligion && currentQuestion === 5
-                          ? "What is the strong preference you are looking for? We won’t match you with anyone that doesn’t fit your preference"
+                          ? "What is the strong preference you are looking for?"
                           : "What is the preferred age range you are looking for in a partner?"}
             </h2>
 
@@ -3103,6 +3833,7 @@ function QuestionnaireScreen({
                 <legend className="sr-only">
                   Preferred age range for a partner
                 </legend>
+                <p className="mb-4 text-sm text-[#7892a0]">We only match you with partners within your selected age range, unless you are indifferent.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {["27-32", "33-38", "38+", "I am indifferent"].map(
                     (ageRange) => (
@@ -3134,6 +3865,11 @@ function QuestionnaireScreen({
                 <legend className="sr-only">
                   {currentAdditionalQuestion.text}
                 </legend>
+                {["childrenCount", "partnerChildren", "partnerChildrenMaximum", "moreChildren"].includes(currentAdditionalQuestion.id) && (
+                  <p className="mb-4 text-sm text-[#7892a0]">
+                    We use both partners’ answers about children to determine whether you can be matched.
+                  </p>
+                )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   {currentAdditionalQuestion.options.map((option) => {
                     const selected = currentAdditionalQuestion.multiple
@@ -3207,11 +3943,16 @@ function QuestionnaireScreen({
           visible={questionnaireShowSummary}
           onClose={() => setQuestionnaireShowSummary(false)}
           onFinalize={async () => {
-            setQuestionnaireComplete(true)
-            setQuestionnaireShowSummary(false)
+          setQuestionnaireComplete(true)
+          setQuestionnaireShowSummary(false)
+          setQuestionnaireShowLockedModal(false)
+          try {
             await saveProgress({ resumeScreen: "selfie" })
-            onComplete()
-          }}
+          } catch (e) {
+            console.error("saveProgress (finalize) failed:", e)
+          }
+          onComplete()
+        }}
         />
       )}
 
@@ -3220,7 +3961,7 @@ function QuestionnaireScreen({
           until={lockedUntil}
           onOk={() => {
             setQuestionnaireShowLockedModal(false)
-            onComplete()
+            onLater()
           }}
         />
       )}
@@ -3229,6 +3970,11 @@ function QuestionnaireScreen({
 }
 
 // ── Payment screens ─────────────────────────────────────────────────────
+
+const PAYMENT_PLAN_AMOUNTS: Record<string, number> = {
+  "Premium Plan": 10000,
+  "Exclusive Plan": 20000,
+}
 
 const PREMIUM_PLAN_FEATURES = [
   "Get connected to community members who are a value-fit.",
@@ -3282,7 +4028,7 @@ function PaymentPlanCard({
         )}
       </span>
       <span className="text-[13px] font-medium text-[#7892a0]">
-        Quarterly membership
+        Annual membership
       </span>
       <span className="mt-1 text-[26px] font-bold tracking-[-0.04em] text-[#087d83] sm:text-[28px]">
         {plan.price}
@@ -3339,13 +4085,13 @@ function PaymentOverlayScreen({
     {
       id: 'premium',
       name: 'Premium Plan',
-      price: '₦5,000',
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
       features: PREMIUM_PLAN_FEATURES,
     },
     {
       id: 'exclusive',
       name: 'Exclusive Plan',
-      price: '₦10,000',
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
       features: EXCLUSIVE_PLAN_FEATURES,
     },
   ]
@@ -3362,7 +4108,7 @@ function PaymentOverlayScreen({
 
   useEffect(() => {
   const plan = paymentPlans.find((item) => item.id === selectedPlan)
-  if (plan && savedPlan?.name !== plan.name) {
+  if (plan && (savedPlan?.name !== plan.name || savedPlan?.amount !== getPlanAmount(plan.price))) {
     saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
   }
 }, [selectedPlan])
@@ -3389,7 +4135,7 @@ function PaymentOverlayScreen({
                 id="payment-plan-title"
                 className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
               >
-                Choose your quarterly plan
+                Choose your annual plan
               </h1>
               <p className="mt-2 max-w-[560px] text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
                 Select your preferred membership tier.
@@ -3405,7 +4151,7 @@ function PaymentOverlayScreen({
           </div>
 
           <p className="mt-5 text-[12px] leading-[1.55] text-[#708a99] sm:mt-10">
-            Membership subscription is billed every 3 months.
+            One payment covers one year. There is no automatic renewal.
           </p>
 
           <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2 sm:gap-4">
@@ -3473,13 +4219,13 @@ function PaymentOverlayFemaleScreen({
     {
       id: 'premium',
       name: 'Premium Plan',
-      price: '₦5,000',
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
       features: PREMIUM_PLAN_FEATURES,
     },
     {
       id: 'exclusive',
       name: 'Exclusive Plan',
-      price: '₦10,000',
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
       features: EXCLUSIVE_PLAN_FEATURES,
     },
   ]
@@ -3496,7 +4242,7 @@ function PaymentOverlayFemaleScreen({
 
   useEffect(() => {
   const plan = femalePlans.find((item) => item.id === selectedPlan)
-  if (plan && savedPlan?.name !== plan.name) {
+  if (plan && (savedPlan?.name !== plan.name || savedPlan?.amount !== getPlanAmount(plan.price))) {
     saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
   }
 }, [selectedPlan])
@@ -3522,10 +4268,10 @@ function PaymentOverlayFemaleScreen({
                 id="female-payment-plan-title"
                 className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
               >
-                Choose your quarterly plan
+                Choose your annual plan
               </h1>
               <p className="mt-2 max-w-[560px] text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
-                Membership subscription is billed every 3 months.
+                One payment covers one year. There is no automatic renewal.
               </p>
             </div>
             <button
@@ -3586,13 +4332,13 @@ function Overlay27_37Screen({
     {
       id: "premium",
       name: "Premium Plan",
-      price: "₦5,000",
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
       features: PREMIUM_PLAN_FEATURES,
     },
     {
       id: "exclusive",
       name: "Exclusive Plan",
-      price: "₦10,000",
+      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
       features: EXCLUSIVE_PLAN_FEATURES,
     },
   ]
@@ -3609,7 +4355,7 @@ function Overlay27_37Screen({
 
   useEffect(() => {
   const plan = plans27To37.find((item) => item.id === selectedPlan)
-  if (plan && savedPlan?.name !== plan.name) {
+  if (plan && (savedPlan?.name !== plan.name || savedPlan?.amount !== getPlanAmount(plan.price))) {
     saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
   }
 }, [selectedPlan])
@@ -3636,7 +4382,7 @@ function Overlay27_37Screen({
                 id="age-27-37-payment-title"
                 className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
               >
-                Choose your quarterly plan
+                Choose your annual plan
               </h1>
               <p className="mt-2 text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
                 Select your preferred membership tier.
@@ -3652,7 +4398,7 @@ function Overlay27_37Screen({
           </div>
 
           <p className="mt-5 text-[12px] leading-[1.55] text-[#708a99] sm:mt-10">
-            Membership subscription is billed every 3 months.
+            One payment covers one year. There is no automatic renewal.
           </p>
 
           <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2 sm:gap-4">
@@ -3698,26 +4444,73 @@ function MainPaymentScreen({
   onPayNow?: () => void
   onSignOut: () => void
 }) {
-  const [paymentOption, setPaymentOption] = useState('Option 1')
   const [isProcessingPayment, setIsProcessingPayment] = useState(false)
-  const { firstName, selectedPlan, saveProgress } = useProgress()
-  const plan = selectedPlan ?? {
-    name: "Premium Plan",
-    amount: 5000,
+  const [paymentError, setPaymentError] = useState("")
+  const [pendingCheckout, setPendingCheckout] = useState("")
+  const [pendingPlanName, setPendingPlanName] = useState("")
+  const [pendingAmount, setPendingAmount] = useState<number | null>(null)
+  const { firstName, selectedPlan, setSelectedPlan, saveProgress } = useProgress()
+  const displayedPlanName = pendingPlanName || selectedPlan?.name
+  const plan = displayedPlanName && Object.hasOwn(PAYMENT_PLAN_AMOUNTS, displayedPlanName)
+    ? { name: displayedPlanName, amount: pendingAmount ?? PAYMENT_PLAN_AMOUNTS[displayedPlanName] }
+    : null
+
+  const checkPayment = async (action: "initialize" | "verify", reference?: string, quietIfNone = false) => {
+    setPaymentError("")
+    setIsProcessingPayment(true)
+    try {
+      const { data, error } = await supabase.functions.invoke("paystack-test", {
+        body: { action, ...(action === "initialize" ? { planName: plan?.name } : {}), ...(reference ? { reference } : {}) },
+      })
+      if (error) throw error
+      if (data?.status === "success") {
+        if (data.planName !== "Premium Plan" && data.planName !== "Exclusive Plan") throw new Error("Invalid verified plan")
+        if (!Number.isSafeInteger(data.amountKobo) || data.amountKobo <= 0) throw new Error("Invalid verified amount")
+        setSelectedPlan({ name: data.planName, amount: data.amountKobo / 100 })
+        const url = new URL(window.location.href)
+        url.searchParams.delete("paystack_return")
+        url.searchParams.delete("reference")
+        url.searchParams.delete("trxref")
+        window.history.replaceState({}, "", url.toString())
+        await saveProgress({ resumeScreen: "payment-success" })
+        onPayNow?.()
+      } else if (data?.status === "pending" && typeof data.checkoutUrl === "string") {
+        const checkout = new URL(data.checkoutUrl)
+        if (checkout.protocol !== "https:" || checkout.hostname !== "checkout.paystack.com") throw new Error("Invalid checkout URL")
+        if (data.planName !== "Premium Plan" && data.planName !== "Exclusive Plan") throw new Error("Invalid pending plan")
+        if (!Number.isSafeInteger(data.amountKobo) || data.amountKobo <= 0) throw new Error("Invalid pending amount")
+        setPendingCheckout(data.checkoutUrl)
+        setPendingPlanName(data.planName)
+        setPendingAmount(data.amountKobo / 100)
+        if (action === "initialize" && data.planName === plan?.name && data.amountKobo === plan.amount * 100) window.location.assign(data.checkoutUrl)
+        else setPaymentError("Your test payment is not yet confirmed. You can return to checkout or check again.")
+      } else if (data?.status === "failed") {
+        setPendingCheckout("")
+        setPendingPlanName("")
+        setPendingAmount(null)
+        setPaymentError("This test payment was not completed. You can start a new payment.")
+        const url = new URL(window.location.href)
+        url.searchParams.delete("paystack_return")
+        url.searchParams.delete("reference")
+        url.searchParams.delete("trxref")
+        window.history.replaceState({}, "", url.toString())
+      } else if (data?.status === "none" || data?.status === "expired") {
+        if (!quietIfNone) setPaymentError("No current test payment was found. Please start a payment.")
+      } else {
+        throw new Error("Unexpected payment response")
+      }
+    } catch (error) {
+      console.error("Paystack test payment failed:", error)
+      setPaymentError("We couldn't check or start your test payment. Please try again or contact support.")
+    } finally {
+      setIsProcessingPayment(false)
+    }
   }
 
   useEffect(() => {
-    if (!isProcessingPayment) return
-
-    const timer = window.setTimeout(() => {
-      ;(async () => {
-        await saveProgress({ resumeScreen: "payment-success" })
-        onPayNow?.()
-      })()
-    }, 5000)
-
-    return () => window.clearTimeout(timer)
-  }, [isProcessingPayment, onPayNow])
+    const params = new URLSearchParams(window.location.search)
+    void checkPayment("verify", params.get("reference") || params.get("trxref") || undefined, params.get("paystack_return") !== "1")
+  }, [])
 
   return (
     <div className="relative min-h-screen">
@@ -3741,7 +4534,7 @@ function MainPaymentScreen({
               id="payment-processing-title"
               className="text-xl font-bold text-[#183d4d]"
             >
-              Processing your payment
+              Checking your test payment
             </h2>
             <p className="mt-2 text-sm text-[#708a99]">
               Please wait while we confirm your payment.
@@ -3771,7 +4564,7 @@ function MainPaymentScreen({
                 Complete your payment
               </h1>
               <p className="mt-2 text-[12px] leading-5 text-[#708a99] sm:text-[13px]">
-                Proceed with the selected plan to continue your Courtium onboarding.
+                Paystack test mode. This is a one-time payment for one year, with no automatic renewal.
               </p>
             </div>
             <button
@@ -3784,7 +4577,7 @@ function MainPaymentScreen({
           </div>
 
           <p className="mt-4 text-[12px] font-bold leading-[1.5] text-[#708a99] sm:mt-6">
-            Selected plan: {plan.name}
+            Selected plan: {plan?.name ?? "No plan selected"}
           </p>
 
           <div className="mt-4 grid gap-3 sm:mt-5 sm:gap-5 md:grid-cols-[1fr_1.08fr]">
@@ -3792,71 +4585,36 @@ function MainPaymentScreen({
               <div className="rounded-[15px] border border-[#d9e3e7] bg-[#f5f9fa] px-4 py-4 sm:px-5">
                 <h2 className="text-[18px] font-bold text-[#1c4050]">Order summary</h2>
                 <p className="mt-3 text-[11px] font-medium text-[#7892a0]">
-                  Quarterly {plan.name} membership
+                  Annual {plan?.name ?? ""} membership
                 </p>
                 <div className="mt-5 space-y-2 sm:mt-8">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#7892a0]">
                     <span>Plan amount</span>
-                    <span>{formatNaira(plan.amount)}</span>
+                    <span>{plan ? formatNaira(plan.amount) : "Select a plan"}</span>
                   </div>
                   <div className="border-t border-[#d9e3e7] pt-3">
                     <p className="text-[11px] text-[#7892a0]">Amount payable</p>
                     <p className="mt-1 text-[25px] font-bold tracking-[-0.04em] text-[#087d83]">
-                      {formatNaira(plan.amount)}
+                      {plan ? formatNaira(plan.amount) : "Select a plan"}
                     </p>
                   </div>
                 </div>
               </div>
 
-              <label
-                className="mt-5 block text-[11px] font-bold text-[#21495a] sm:mt-10"
-                htmlFor="billing-contact"
-              >
-                Billing contact
-              </label>
-              <input
-                id="billing-contact"
-                type="email"
-                placeholder="name@example.com"
-                className="mt-2 h-10 w-full rounded-[9px] border border-[#d0dfe4] px-3 text-[11px] text-[#21495a] outline-none placeholder:text-[#8da4af] focus:border-[#147b86]"
-              />
               <p className="mt-3 text-[11px] leading-5 text-[#8aa0aa] sm:mt-5">
-                After payment, you will be redirected back to the dashboard.
+                Your account email is used for the test transaction. Paystack will return you here after checkout.
               </p>
             </div>
 
             <div className="rounded-[15px] border border-[#d9e3e7] px-4 py-4 sm:px-5">
-              <h2 className="text-[18px] font-bold text-[#1c4050]">Payment options</h2>
-              <p className="mt-2 text-[11px] text-[#7892a0]">Choose a payment option below</p>
-              <div className="mt-5 space-y-2">
-                {['Option 1', 'Option 2', 'Option 3'].map((option) => {
-                  const selected = paymentOption === option
-
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => setPaymentOption(option)}
-                      className={[
-                        'flex h-11 w-full items-center gap-3 rounded-[10px] border px-3 text-left text-[11px] font-bold text-[#21495a] transition-colors',
-                        selected
-                          ? 'border-[#147b86] bg-[#f7fbfb]'
-                          : 'border-[#d0dfe4] hover:border-[#147b86]',
-                      ].join(' ')}
-                    >
-                      <span
-                        className={[
-                          'flex h-4 w-4 items-center justify-center rounded-full border-2 border-[#147b86]',
-                          selected ? 'bg-[#147b86]' : 'bg-white',
-                        ].join(' ')}
-                      >
-                        {selected && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-                      </span>
-                      {option}
-                    </button>
-                  )
-                })}
-              </div>
+              <h2 className="text-[18px] font-bold text-[#1c4050]">Paystack test checkout</h2>
+              <p className="mt-2 text-[12px] leading-5 text-[#7892a0]">Use Paystack test payment details. No real payment will be taken.</p>
+              {!plan && <p role="alert" className="mt-4 text-sm text-red-700">Select a valid plan before paying.</p>}
+              {paymentError && <p role="alert" className="mt-4 text-sm text-red-700">{paymentError}</p>}
+              <button type="button" onClick={() => void checkPayment("verify", new URLSearchParams(window.location.search).get("reference") || undefined)} disabled={isProcessingPayment} className="mt-4 text-sm font-bold text-[#147b86] underline disabled:opacity-50">
+                Check payment status
+              </button>
+              {pendingCheckout && <p className="mt-2 text-xs text-[#7892a0]">A {pendingPlanName} checkout is already in progress. Pay Now will reopen it.</p>}
             </div>
           </div>
 
@@ -3870,9 +4628,9 @@ function MainPaymentScreen({
             </button>
             <button
               type="button"
-              onClick={() => setIsProcessingPayment(true)}
-              disabled={isProcessingPayment}
-              className="h-11 w-full rounded-[10px] bg-[#147b86] px-4 py-3 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:w-auto sm:min-w-[166px] sm:px-6"
+              onClick={() => void checkPayment("initialize")}
+              disabled={isProcessingPayment || !plan}
+              className="h-11 w-full rounded-[10px] bg-[#147b86] px-4 py-3 text-[13px] font-bold text-white hover:bg-[#106b73] disabled:opacity-50 sm:h-10 sm:w-auto sm:min-w-[166px] sm:px-6"
             >
               Pay Now
             </button>
@@ -3974,7 +4732,7 @@ function ContinueToDashboardScreen({
               onClick={onContinue}
               className="h-14 w-full rounded-[13px] bg-[#147b86] px-8 text-[14px] font-bold text-white hover:bg-[#106b73] sm:w-[240px]"
             >
-              Continue to Questionnaire
+              Ok
             </button>
           </div>
         </section>
@@ -3985,6 +4743,249 @@ function ContinueToDashboardScreen({
 
 // ── Selfie upload screen ───────────────────────────────────────────────────
 
+function ProfilePage({
+  onPhoto,
+  onQuestionnaire,
+  onRecommendations,
+}: {
+  onPhoto: () => void
+  onQuestionnaire: () => void
+  onRecommendations: () => void
+}) {
+  const {
+    authUserId, firstName, surname, gender, dateOfBirth, age, profilePhoto,
+    selectedPlan, questionnaireComplete, questionnaireLocation, questionnaireOrigin,
+    questionnaireReligion, partnerReligionPreference, preferredPartnerReligion,
+    preferredPartnerAgeRange, questionnaireAdditionalAnswers, lockedUntil,
+  } = useProgress()
+  const [section, setSection] = useState<"about" | "values">("about")
+  const [verification, setVerification] = useState<"loading" | "verified" | "unverified" | "error">("loading")
+  const [retry, setRetry] = useState(0)
+  const [paymentStatus, setPaymentStatus] = useState<
+    | { state: "loading" | "none" | "error" }
+    | { state: "confirmed"; planName: string; expiresAt: string }
+  >({ state: "loading" })
+  const [paymentRetry, setPaymentRetry] = useState(0)
+  const fullName = [firstName, surname].filter(Boolean).join(" ") || "Courtium member"
+  const initials = [firstName, surname].filter(Boolean).map((part) => part.charAt(0).toUpperCase()).join("") || "C"
+  const lockDate = lockedUntil ? new Date(lockedUntil) : null
+  const isLocked = !!lockDate && !Number.isNaN(lockDate.getTime()) && lockDate.getTime() > Date.now()
+  const answers = ADDITIONAL_QUESTIONNAIRE_QUESTIONS
+    .filter((question) => {
+      if (question.showWhen) {
+        const answer = questionnaireAdditionalAnswers[question.showWhen.questionId]
+        if (typeof answer !== "string" || !question.showWhen.values.includes(answer)) return false
+      }
+      const answer = questionnaireAdditionalAnswers[question.id]
+      return Array.isArray(answer) ? answer.length > 0 : typeof answer === "string" && !!answer.trim()
+    })
+    .map((question) => ({
+      label: question.text,
+      value: Array.isArray(questionnaireAdditionalAnswers[question.id])
+        ? questionnaireAdditionalAnswers[question.id].join(", ")
+        : questionnaireAdditionalAnswers[question.id],
+    }))
+  const details = section === "about"
+    ? [
+        { label: "First name", value: firstName },
+        { label: "Surname", value: surname },
+        { label: "Gender", value: gender },
+        { label: "Date of birth", value: dateOfBirth },
+        { label: "Location", value: [questionnaireLocation.state, questionnaireLocation.localGovernment].filter(Boolean).join(", ") },
+        { label: "State of origin", value: [questionnaireOrigin.state, questionnaireOrigin.localGovernment].filter(Boolean).join(", ") },
+      ]
+    : [
+        { label: "Religion", value: questionnaireReligion },
+        { label: "Partner religion preference", value: partnerReligionPreference },
+        ...(partnerReligionPreference.toLowerCase() === "yes" ? [{ label: "Preferred partner religion", value: preferredPartnerReligion }] : []),
+        { label: "Preferred partner age", value: preferredPartnerAgeRange },
+        ...answers,
+      ]
+
+  useEffect(() => {
+    let active = true
+    if (!authUserId) {
+      setVerification("error")
+      return
+    }
+    setVerification("loading")
+    supabase.from("sandbox_identity_verifications").select("user_id").eq("user_id", authUserId).maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) {
+          console.error("Profile verification status load failed:", error)
+          setVerification("error")
+        } else {
+          setVerification(data ? "verified" : "unverified")
+        }
+      }, (error) => {
+        if (!active) return
+        console.error("Profile verification status load failed:", error)
+        setVerification("error")
+      })
+    return () => { active = false }
+  }, [authUserId, retry])
+
+  useEffect(() => {
+    let active = true
+    if (!authUserId) {
+      setPaymentStatus({ state: "error" })
+      return
+    }
+    setPaymentStatus({ state: "loading" })
+    const loadPaymentStatus = async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke("paystack-test", {
+          body: { action: "membership-status" },
+        })
+        if (error) throw error
+        if (data?.status === "none") {
+          if (active) setPaymentStatus({ state: "none" })
+        } else if (
+          data?.status === "confirmed" &&
+          (data.planName === "Premium Plan" || data.planName === "Exclusive Plan") &&
+          typeof data.expiresAt === "string" && Number.isFinite(Date.parse(data.expiresAt))
+        ) {
+          if (active) setPaymentStatus({ state: "confirmed", planName: data.planName, expiresAt: data.expiresAt })
+        } else {
+          throw new Error("Invalid test membership status")
+        }
+      } catch (error) {
+        if (!active) return
+        console.error("Test membership status load failed:", error)
+        setPaymentStatus({ state: "error" })
+      }
+    }
+    void loadPaymentStatus()
+    return () => { active = false }
+  }, [authUserId, paymentRetry])
+
+  return (
+    <div className="mx-auto w-full max-w-[1050px] pb-8">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#598b8c]">Your space / Profile</p>
+          <h1 className="mt-2 text-[28px] font-bold tracking-[-0.045em] text-[#183d4d] sm:text-[34px]">A little more about you<span className="text-[#2d8e88]">.</span></h1>
+          <p className="mt-1 text-sm leading-6 text-[#7892a0]">The details that help us get to know the real you.</p>
+        </div>
+        <button type="button" onClick={onQuestionnaire} className="min-h-11 rounded-xl border border-[#b8d5d4] bg-white px-4 text-sm font-bold text-[#147b86] transition hover:border-[#147b86] hover:bg-[#f4fbfa]">
+          {questionnaireComplete ? "View questionnaire" : "Continue questionnaire"} <span aria-hidden="true">↗</span>
+        </button>
+      </div>
+
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(250px,1fr)]">
+        <div className="min-w-0 space-y-5">
+          <section className="overflow-hidden rounded-[22px] border border-[#d7e5e3] bg-white shadow-[0_8px_24px_rgba(27,74,72,0.04)]">
+            <div className="relative h-28 overflow-hidden bg-[#cfe5df] sm:h-36" style={{ background: "radial-gradient(circle at 85% 20%, #f5eee1 0, transparent 36%), linear-gradient(120deg, #c4ddd6, #e4efdf 58%, #f4ede0)" }}>
+              <span aria-hidden="true" className="absolute -right-7 -top-20 h-52 w-52 rounded-full border border-white/40" />
+              <span aria-hidden="true" className="absolute right-8 top-2 h-40 w-40 rounded-full border border-white/40" />
+              <span className="absolute left-5 top-5 rounded-full border border-white/70 bg-white/50 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-[#3d7571] sm:left-7">Your Courtium profile</span>
+            </div>
+            <div className="relative px-5 pb-6 sm:px-7 sm:pb-7">
+              <div className="-mt-12 flex flex-wrap items-end justify-between gap-3">
+                <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-[22px] border-4 border-white bg-[#e6f3f0] text-3xl font-bold text-[#458681] shadow-md sm:h-28 sm:w-28">
+                  {profilePhoto ? <img src={profilePhoto} alt={`${fullName}'s profile`} className="h-full w-full object-cover" /> : <span aria-label="No profile photo">{initials}</span>}
+                </div>
+                <button type="button" onClick={onPhoto} className="min-h-10 rounded-xl border border-[#d4e4e1] px-4 text-xs font-bold text-[#147b86] transition hover:bg-[#edf8f5]">
+                  {profilePhoto ? "Change photo" : "Add a photo"} <span aria-hidden="true">↗</span>
+                </button>
+              </div>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <h2 className="break-words text-2xl font-bold tracking-[-0.04em] text-[#183d4d]">{fullName}</h2>
+                {verification === "verified" && <SandboxVerifiedBadge />}
+              </div>
+              <p className="mt-1 text-sm text-[#7892a0]">
+                {[typeof age === "number" ? `${age} years old` : "", questionnaireLocation.state].filter(Boolean).join(" · ") || "Add your details through the questionnaire"}
+              </p>
+              {verification === "loading" && <p className="mt-3 text-xs text-[#7892a0]" role="status">Checking verification status…</p>}
+              {verification === "error" && <p role="alert" className="mt-3 text-xs text-red-700">Could not check verification. <button type="button" onClick={() => setRetry((value) => value + 1)} className="font-bold underline">Try again</button></p>}
+              {verification === "unverified" && <p className="mt-3 text-xs text-[#7892a0]">Identity verification is requested when you open recommendations.</p>}
+              <div className="mt-6 flex flex-wrap gap-2 border-t border-[#edf3f1] pt-5">
+                <span className="rounded-full bg-[#f2f7f5] px-3 py-1.5 text-xs font-semibold text-[#557873]">{questionnaireComplete ? "Questionnaire complete" : "Questionnaire in progress"}</span>
+                <span className="rounded-full bg-[#f7f4ec] px-3 py-1.5 text-xs font-semibold text-[#887a5b]">{selectedPlan?.name || "No plan selected"}</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-7">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">The details</p>
+                <h2 className="mt-1 text-xl font-bold tracking-[-0.03em] text-[#183d4d]">Your story so far</h2>
+                <p className="mt-1 text-xs leading-5 text-[#7892a0]">A snapshot of what you have shared with us.</p>
+              </div>
+              <button type="button" onClick={onQuestionnaire} className="text-xs font-bold text-[#147b86] hover:underline">Open questionnaire <span aria-hidden="true">→</span></button>
+            </div>
+            <div className="mt-5 flex gap-1 rounded-xl bg-[#f1f7f5] p-1" aria-label="Profile sections">
+              {([["about", "About me"], ["values", "Values & preferences"]] as const).map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={section === id} onClick={() => setSection(id)} className={`min-h-10 flex-1 rounded-lg px-3 text-xs font-bold transition ${section === id ? "bg-white text-[#147b86] shadow-sm" : "text-[#7892a0] hover:text-[#147b86]"}`}>{label}</button>
+              ))}
+            </div>
+            <dl className="mt-4 grid gap-2 sm:grid-cols-2">
+              {details.map(({ label, value }) => (
+                <div key={label} className="min-w-0 rounded-xl bg-[#f8fbfa] px-4 py-3.5">
+                  <dt className="text-[11px] font-semibold leading-4 text-[#8aa39d]">{label}</dt>
+                  <dd className="mt-1 break-words text-sm font-bold text-[#315b58]">{value || "Not added yet"}</dd>
+                </div>
+              ))}
+            </dl>
+            {isLocked && <p className="mt-4 text-xs leading-5 text-[#8b7954]">Questionnaire responses are locked until {lockDate!.toLocaleDateString()}.</p>}
+          </section>
+        </div>
+
+        <aside className="space-y-5">
+          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6">
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">Your journey</p>
+            <h2 className="mt-1 text-lg font-bold tracking-[-0.03em] text-[#183d4d]">A profile with purpose</h2>
+            <p className="mt-2 text-xs leading-5 text-[#7892a0]">A few thoughtful steps help you make meaningful connections.</p>
+            <div className="mt-5 space-y-3">
+              {[
+                { title: "Profile photo", text: profilePhoto ? "Photo added" : "Add a photo", done: !!profilePhoto, action: onPhoto },
+                { title: "Your questionnaire", text: questionnaireComplete ? "Completed" : "Continue your answers", done: questionnaireComplete, action: onQuestionnaire },
+                { title: "Identity", text: verification === "verified" ? "Test verified" : verification === "unverified" ? "Verify via recommendations" : verification === "loading" ? "Checking status…" : "Status unavailable", done: verification === "verified", action: onRecommendations, disabled: !questionnaireComplete || verification === "error" || verification === "loading" },
+              ].map((item) => (
+                <button key={item.title} type="button" onClick={item.action} disabled={item.disabled} className="flex w-full items-center gap-3 rounded-xl border border-[#edf3f1] p-3 text-left transition hover:border-[#b8d9d3] hover:bg-[#f8fcfb] disabled:cursor-not-allowed disabled:opacity-60">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold ${item.done ? "bg-[#dff2e9] text-[#268877]" : "bg-[#f3f6f3] text-[#9aada5]"}`} aria-hidden="true">{item.done ? "✓" : "○"}</span>
+                  <span className="min-w-0 flex-1"><span className="block text-xs font-bold text-[#315b58]">{item.title}</span><span className="mt-1 block text-[11px] text-[#8aa39d]">{item.text}</span></span>
+                  <span aria-hidden="true" className="text-[#8daaa4]">→</span>
+                </button>
+              ))}
+            </div>
+            {!questionnaireComplete && <p className="mt-3 text-[11px] leading-5 text-[#8aa39d]">Complete your questionnaire to open recommendations.</p>}
+          </section>
+
+          <section className="rounded-[22px] border border-[#e7e0d1] bg-[#fbf8f0] p-5 sm:p-6">
+            <div className="flex items-center gap-2 text-[#a08759]"><ShieldCheckIcon color="#a08759" /><p className="text-[10px] font-bold uppercase tracking-[0.16em]">Thoughtfully shared</p></div>
+            <h2 className="mt-3 text-base font-bold text-[#514a38]">Your details matter</h2>
+            <p className="mt-2 text-xs leading-5 text-[#887f6d]">Visible recommendations can see profile details and questionnaire responses. Your date of birth is shown to them as age, not as a full date.</p>
+            <details className="mt-4 border-t border-[#eae3d5] pt-3 text-xs text-[#746e5f]">
+              <summary className="cursor-pointer font-bold text-[#806d4a]">What is shared? <span aria-hidden="true">↓</span></summary>
+              <p className="mt-2 leading-5">Your name, photo, age, location, origin and questionnaire responses can appear on your recommendation profile. Your photo is stored using a public link.</p>
+            </details>
+          </section>
+          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 sm:p-6">
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">Selected membership</p>
+            <h2 className="mt-2 text-lg font-bold text-[#183d4d]">{selectedPlan?.name || "No plan selected"}</h2>
+            <p className="mt-1 text-xs leading-5 text-[#7892a0]">Plan selection is shown here; test payments do not establish live membership.</p>
+            <div className="mt-4 border-t border-[#edf3f1] pt-4">
+              {paymentStatus.state === "loading" && <p role="status" className="text-xs text-[#7892a0]">Checking test payment date…</p>}
+              {paymentStatus.state === "none" && <p className="text-xs leading-5 text-[#7892a0]">No confirmed test payment yet.</p>}
+              {paymentStatus.state === "error" && <p role="alert" className="text-xs text-red-700">Could not check your test payment date. <button type="button" onClick={() => setPaymentRetry((value) => value + 1)} className="font-bold underline">Try again</button></p>}
+              {paymentStatus.state === "confirmed" && (
+                <>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">Test renewal due</p>
+                  <p className="mt-1 text-sm font-bold text-[#315b58]">{new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Lagos" }).format(new Date(paymentStatus.expiresAt))}</p>
+                  <p className="mt-1 text-xs leading-5 text-[#7892a0]">{paymentStatus.planName} test payment. Renewal is manual; no automatic charge.</p>
+                </>
+              )}
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  )
+}
+
 function SelfieUploadScreen({
   onSubmit,
   onSkip,
@@ -3994,139 +4995,73 @@ function SelfieUploadScreen({
   onSkip?: () => void
   onSignOut: () => void
 }) {
-  const { profilePhoto, setProfilePhoto, firstName, saveProgress } = useProgress()
+  const { profilePhoto, setProfilePhoto } = useProgress()
   const [preview, setPreview] = useState<string | null>(profilePhoto ?? null)
   const [file, setFile] = useState<File | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
-    setPreview(profilePhoto ?? null)
-  }, [profilePhoto])
-
-  const readFileToDataUrl = (f: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.onerror = reject
-      reader.readAsDataURL(f)
-    })
-
-  const handleFile = async (f: File | null) => {
-    setError(null)
-    if (!f) {
-      setPreview(null)
-      setFile(null)
-      setProfilePhoto(null)
+    if (!file) {
+      setPreview(profilePhoto ?? null)
       return
     }
-    setFile(f)
-
-    try {
-      const dataUrl = await readFileToDataUrl(f)
-      setPreview(dataUrl)
-      setProfilePhoto(dataUrl)
-    } catch {
-      setError("Unable to read image. Please try another file.")
-    }
-  }
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [profilePhoto, file])
 
   const onInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const picked = e.target.files && e.target.files[0]
-    handleFile(picked ?? null)
-  }
-
-  const handleRetake = () => {
-    setPreview(null)
-    setFile(null)
-    setProfilePhoto(null)
-    inputRef.current?.click()
+    const selected = e.target.files?.[0]
+    // Reset so selecting the same photo again still fires onChange.
+    e.target.value = ""
+    if (!selected) return
+    setError(null)
+    if (!selected.type.startsWith("image/")) {
+      setError("Please choose an image file for your selfie.")
+      return
+    }
+    setFile(selected)
   }
 
   const handleSubmit = async () => {
     setError(null)
-    if (!file && !preview) {
+    if (!file) {
       setError("Please take or choose a selfie first.")
       return
     }
 
     setIsSubmitting(true)
     try {
-      let uploadUrl = preview
+      const { data: authData, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      const user = authData.user
+      if (!user) throw new Error("Not signed in")
 
-      if (file) {
-        const formData = new FormData()
-        formData.append("selfie", file, file.name)
+      const extension = file.name.match(/\.([a-z0-9]{1,10})$/i)?.[1]?.toLowerCase()
+      const path = `${user.id}/selfie-${Date.now()}${extension ? `.${extension}` : ""}`
+      const { error: uploadError } = await supabase.storage
+        .from("selfies")
+        .upload(path, file, { contentType: file.type })
+      if (uploadError) throw uploadError
 
-        const response = await fetch("/api/upload-selfie", {
-          method: "POST",
-          body: formData,
-        })
+      const { data: pub } = supabase.storage.from("selfies").getPublicUrl(path)
+      const { data: updatedProfile, error: profileError } = await supabase
+        .from(ONBOARDING_TABLE)
+        .update({ profile_photo_url: pub.publicUrl, resume_screen: "dashboard" })
+        .eq("user_id", user.id)
+        .select("user_id")
+        .maybeSingle()
+      if (profileError) throw profileError
+      if (!updatedProfile) throw new Error("Profile could not be updated")
 
-        if (!response.ok) {
-          const text = await response.text()
-          throw new Error(text || "Upload failed")
-        }
-
-        let data: any = null
-        try {
-          data = await response.json()
-        } catch {
-          data = null
-        }
-
-        if (data && typeof data.imageUrl === "string") {
-          uploadUrl = data.imageUrl
-          setProfilePhoto(uploadUrl)
-        } else {
-          const location = response.headers.get("Location")
-          if (location) {
-            uploadUrl = location
-            setProfilePhoto(location)
-          } else if (preview) {
-            setProfilePhoto(preview)
-            uploadUrl = preview
-          } else {
-            setProfilePhoto(null)
-          }
-        }
-      } else if (preview) {
-        const formData = new FormData()
-        formData.append("selfieDataUrl", preview)
-
-        const response = await fetch("/api/upload-selfie", {
-          method: "POST",
-          body: formData,
-        })
-
-        if (!response.ok) {
-          setProfilePhoto(preview)
-          uploadUrl = preview
-        } else {
-          let data: any = null
-          try {
-            data = await response.json()
-          } catch {
-            data = null
-          }
-          if (data && typeof data.imageUrl === "string") {
-            uploadUrl = data.imageUrl
-            setProfilePhoto(uploadUrl)
-          } else {
-            setProfilePhoto(preview)
-            uploadUrl = preview
-          }
-        }
-      }
-
-      setError(null)
-      await saveProgress({ resumeScreen: "dashboard" })
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      setProfilePhoto(pub.publicUrl)
       onSubmit()
     } catch (err) {
-      console.error(err)
-      setError("We couldn't upload your selfie. Please try again.")
+      console.error("selfie upload failed:", err)
+      setError("We couldn't save your selfie. Check your connection and try again, or choose another image.")
     } finally {
       setIsSubmitting(false)
     }
@@ -4136,9 +5071,9 @@ function SelfieUploadScreen({
     <div className="relative min-h-screen">
       <DashboardScreen onSignOut={onSignOut} />
 
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#49626b]/55 px-3 py-4">
+      <div className="fixed inset-0 z-40 overflow-y-auto bg-[#49626b]/55 px-3 py-4">
         <section
-          className="w-full max-w-[540px] rounded-[18px] bg-white px-6 py-8 shadow-[0_18px_50px_rgba(25,47,54,0.2)]"
+          className="mx-auto my-auto w-full max-w-[540px] rounded-[18px] bg-white px-6 py-8 shadow-[0_18px_50px_rgba(25,47,54,0.2)]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="selfie-title"
@@ -4158,36 +5093,49 @@ function SelfieUploadScreen({
               aria-hidden
             >
               {preview ? (
-                <img src={preview} alt="Selfie preview" className="h-full w-full object-cover" />
+                <img
+                  src={preview}
+                  alt="Selfie preview"
+                  className="h-full w-full object-cover"
+                  onError={() => setError("This image can't be previewed. Please take another photo or choose a JPEG or PNG.")}
+                />
               ) : (
                 <div className="px-4 text-sm text-[#7892a0]">No selfie yet</div>
               )}
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap justify-center gap-2">
               <input
-                ref={inputRef}
+                ref={cameraInputRef}
                 type="file"
                 accept="image/*"
                 capture="user"
                 onChange={onInputChange}
                 className="hidden"
               />
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept="image/*"
+                onChange={onInputChange}
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={() => inputRef.current?.click()}
+                onClick={() => cameraInputRef.current?.click()}
+                disabled={isSubmitting}
                 className="rounded-md bg-[#147b86] px-4 py-2 text-sm font-bold text-white hover:bg-[#106b73]"
               >
-                {preview ? "Upload / Re-Upload" : "Upload Selfie"}
+                {file ? "Retake photo" : "Take photo"}
               </button>
 
               <button
                 type="button"
-                onClick={handleRetake}
+                onClick={() => uploadInputRef.current?.click()}
                 className="rounded-md border border-[#147b86] px-4 py-2 text-sm font-bold text-[#147b86] hover:bg-[#eefafa]"
-                disabled={!preview}
+                disabled={isSubmitting}
               >
-                Re-take
+                Choose from gallery
               </button>
             </div>
 
@@ -4196,7 +5144,7 @@ function SelfieUploadScreen({
                 type="button"
                 onClick={handleSubmit}
                 className="w-full rounded-md bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73]"
-                disabled={isSubmitting || !preview}
+                disabled={isSubmitting || !file}
               >
                 {isSubmitting ? "Uploading…" : "Submit"}
               </button>
@@ -4204,19 +5152,1376 @@ function SelfieUploadScreen({
               <button
                 type="button"
                 onClick={() => onSkip?.()}
+                disabled={isSubmitting}
                 className="mt-3 w-full rounded-md border border-[#d0dfe4] px-4 py-3 text-sm text-[#21495a] bg-white"
               >
                 Skip for now
               </button>
             </div>
 
-            {error && <p className="mt-2 text-sm text-[#DC2626]">{error}</p>}
+            {error && <p role="alert" className="mt-2 text-sm text-[#DC2626]">{error}</p>}
             <p className="mt-3 text-xs text-[#8aa0aa] text-center">
               By submitting, you confirm this photo is of you and may be used for verification.
             </p>
           </div>
         </section>
       </div>
+    </div>
+  )
+}
+
+function IdentityVerificationOverlay({
+  onCancel,
+  onContinue,
+}: {
+  onCancel: () => void
+  onContinue: () => void
+}) {
+  const { setDateOfBirth, setAge } = useProgress()
+  const [nin, setNin] = useState("")
+  const [isVerifying, setIsVerifying] = useState(false)
+  const [error, setError] = useState("")
+  const [outcome, setOutcome] = useState<"input" | "verified" | "not_found" | "correction_required" | "age_blocked">("input")
+
+  const verifyNin = async () => {
+    setError("")
+    if (!/^\d{11}$/.test(nin)) {
+      setError("Enter an 11-digit NIN.")
+      return
+    }
+
+    setIsVerifying(true)
+    try {
+      const request = supabase.functions.invoke("verify-nin", {
+        body: { nin },
+      })
+      setNin("")
+      const { data, error: verificationError } = await request
+      if (verificationError) throw verificationError
+      if (data?.outcome === "not_found" || data?.outcome === "correction_required" || data?.outcome === "age_blocked") {
+        setOutcome(data.outcome)
+      } else if (data?.outcome === "verified" || data?.verified === true) {
+        setOutcome("verified")
+      } else {
+        setError(typeof data?.error === "string" ? data.error : "We couldn't verify your identity. Please try again.")
+      }
+    } catch (verificationError) {
+      console.error("NIN verification failed:", verificationError)
+      setError("We couldn't verify your NIN right now. Please try again.")
+    } finally {
+      setIsVerifying(false)
+    }
+  }
+
+  const confirmCorrection = async () => {
+    setError("")
+    setIsVerifying(true)
+    try {
+      const { data, error: confirmationError } = await supabase.functions.invoke("verify-nin", {
+        body: { action: "confirm-dob" },
+      })
+      if (confirmationError) throw confirmationError
+      if (data?.outcome === "verified" && typeof data.correctedDob === "string" && getAge(data.correctedDob) !== null) {
+        setDateOfBirth(data.correctedDob)
+        setAge(getAge(data.correctedDob))
+        onContinue()
+      } else if (data?.outcome === "age_blocked") {
+        setOutcome("age_blocked")
+      } else if (data?.outcome === "retry" && typeof data.error === "string") {
+        setOutcome("input")
+        setError(data.error)
+      } else {
+        throw new Error("Unexpected date correction response")
+      }
+    } catch (confirmationError) {
+      console.error("NIN date correction failed:", confirmationError)
+      setError("We couldn't update your date of birth. Please try again.")
+    } finally {
+      setIsVerifying(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173744]/60 px-4 py-6">
+      <section
+        className="w-full max-w-[500px] rounded-[20px] border border-[#d9e3e7] bg-white p-6 shadow-[0_24px_70px_rgba(20,70,74,0.25)] sm:p-8"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="identity-verification-title"
+      >
+        {outcome === "input" ? <>
+        <h1 id="identity-verification-title" className="text-xl font-bold text-[#183d4d]">
+          Verify your Identity
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-[#7892a0]">
+          Your NIN will not be stored; a secure fingerprint is retained to prevent duplicate identity verification.
+        </p>
+        <p className="mt-2 text-xs text-[#7892a0]">
+          Sandbox testing only: use a Dojah test NIN, not your real NIN. This does not verify a real identity.
+        </p>
+        <label htmlFor="recommendation-nin" className="mt-6 block text-sm font-semibold text-[#1c4050]">
+          National Identification Number (NIN)
+        </label>
+        <input
+          id="recommendation-nin"
+          type="password"
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={11}
+          value={nin}
+          disabled={isVerifying}
+          onChange={(event) => {
+            setError("")
+            setNin(event.target.value.replace(/\D/g, "").slice(0, 11))
+          }}
+          className="mt-2 h-12 w-full rounded-xl border border-[#c8d8da] bg-[#f8fbfb] px-4 text-sm tracking-[0.2em] text-[#183d4d] outline-none focus:border-[#147b86] focus:ring-2 focus:ring-[#147b86]/15"
+          aria-describedby={error ? "nin-error" : undefined}
+        />
+        {error && <p id="nin-error" role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
+        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isVerifying}
+            className="h-11 rounded-xl border border-[#147b86] px-5 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void verifyNin()}
+            disabled={isVerifying || nin.length !== 11}
+            className="h-11 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50"
+          >
+            {isVerifying ? "Verifying…" : "Verify"}
+          </button>
+        </div>
+        </> : <>
+          <h1 id="identity-verification-title" className="text-xl font-bold text-[#183d4d]">
+            {outcome === "verified" ? "Validation successful" : outcome === "not_found" ? "Error verifying Identity" : "Date of birth"}
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-[#7892a0]" role={outcome === "verified" ? "status" : "alert"}>
+            {outcome === "verified" && "Sandbox validation successful. This is not proof of identity."}
+            {outcome === "not_found" && "Error verifying Identity, please re-confirm your NIN."}
+            {outcome === "correction_required" && "Your date of birth on NIN does not match your profile, your profile will be updated."}
+            {outcome === "age_blocked" && "Your date of birth on NIN does not match your profile, please return to Courtium once you are at least 25 years old."}
+          </p>
+          {outcome === "correction_required" && <p className="mt-2 text-xs leading-5 text-[#7892a0]">Sandbox test only: the mock date will replace the date on this test profile.</p>}
+          {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
+          <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            {outcome === "correction_required" && <button type="button" onClick={onCancel} disabled={isVerifying} className="h-11 rounded-xl border border-[#147b86] px-5 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-50">Cancel</button>}
+            <button type="button" disabled={isVerifying} onClick={() => {
+              if (outcome === "verified") onContinue()
+              else if (outcome === "not_found") { setError(""); setOutcome("input") }
+              else if (outcome === "correction_required") void confirmCorrection()
+              else onCancel()
+            }} className="h-11 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50">
+              {isVerifying ? "Updating…" : outcome === "verified" ? "Continue" : "Okay"}
+            </button>
+          </div>
+        </>}
+      </section>
+    </div>
+  )
+}
+
+function RecommendationAvatar({ recommendation }: { recommendation: RecommendationRecord }) {
+  return recommendation.profile_photo_url ? (
+    <img src={recommendation.profile_photo_url} alt="" className="h-14 w-14 shrink-0 rounded-full border border-[#d9e3e7] bg-[#e8f3f4] object-cover sm:h-16 sm:w-16" />
+  ) : (
+    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-[#d9e3e7] bg-[#e8f3f4] text-[#147b86] sm:h-16 sm:w-16" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor" className="h-9 w-9"><circle cx="12" cy="8" r="4" /><path d="M4 20c0-4 3.6-6 8-6s8 2 8 6H4Z" /></svg>
+    </span>
+  )
+}
+
+function RecommendationPage({
+  onBack,
+  onBookDate,
+}: {
+  onBack: () => void
+  onBookDate: (recommendation: RecommendationRecord) => void
+}) {
+  const { gender } = useProgress()
+  const [recommendations, setRecommendations] = useState<RecommendationRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busyUserId, setBusyUserId] = useState<string | null>(null)
+  const [error, setError] = useState("")
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const [confirmation, setConfirmation] = useState<{
+    action: "accept" | "decline"
+    recommendation: RecommendationRecord
+  } | null>(null)
+
+  const refresh = async () => {
+    const data = await loadMyRecommendations()
+    setRecommendations(data)
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    loadMyRecommendations()
+      .then((data) => {
+        if (active) setRecommendations(data)
+      })
+      .catch((loadError) => {
+        console.error("Recommendation page load failed:", loadError)
+        if (active) setError("We couldn't load your recommendations. Please try again.")
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleAction = async (
+    action: "invite" | "not_interested" | "accept" | "decline",
+    recommendation: RecommendationRecord,
+  ) => {
+    setBusyUserId(recommendation.candidate_user_id)
+    setError("")
+    try {
+      await runRecommendationAction(action, recommendation.candidate_user_id)
+      if (action === "accept") {
+        onBookDate(recommendation)
+        return
+      }
+      await refresh()
+      if (action === "not_interested" || action === "decline") setSelectedUserId(null)
+    } catch (actionError) {
+      console.error(`Recommendation action (${action}) failed:`, actionError)
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : "We couldn't complete that action. Please try again.",
+      )
+      if (actionError?.name === "CompletedActionNotificationError") {
+        try {
+          await refresh()
+        } catch (refreshError) {
+          console.error("Recommendation refresh after action failed:", refreshError)
+        }
+      }
+    } finally {
+      setBusyUserId(null)
+      setConfirmation(null)
+    }
+  }
+
+  const openRecommendation = async (recommendation: RecommendationRecord) => {
+    if (gender.toLowerCase() !== "female" || recommendation.status !== "accepted") {
+      setSelectedUserId(recommendation.candidate_user_id)
+      return
+    }
+
+    setBusyUserId(recommendation.candidate_user_id)
+    setError("")
+    try {
+      const bookings = await loadMyDateBookings()
+      if (!mountedRef.current) return
+      if (bookings.some((booking) => booking.other_user_id === recommendation.candidate_user_id)) {
+        onBookDate(recommendation)
+      } else {
+        setSelectedUserId(recommendation.candidate_user_id)
+      }
+    } catch (loadError) {
+      console.error("Recommendation date lookup failed:", loadError)
+      if (mountedRef.current) setError("We couldn't check your date booking. Please try again.")
+    } finally {
+      if (mountedRef.current) setBusyUserId(null)
+    }
+  }
+
+  const isMale = gender.toLowerCase() === "male"
+  const selected = recommendations.find((recommendation) => recommendation.candidate_user_id === selectedUserId)
+  const selectedName = selected
+    ? [selected.first_name, selected.surname].filter(Boolean).join(" ") || "Courtium member"
+    : ""
+  const answers = selected?.additional_answers ?? {}
+  const profileAnswers = selected ? [
+    { label: "Where are you located?", answer: [selected.location_state, selected.location_lga].filter(Boolean).join(", ") },
+    { label: "What is your state of Origin?", answer: [selected.origin_state, selected.origin_lga].filter(Boolean).join(", ") },
+    { label: "What is your religion?", answer: selected.religion },
+    { label: "Do you have a strong preference for a partner's religion?", answer: selected.partner_religion_preference },
+    ...(selected.partner_religion_preference?.toLowerCase() === "yes"
+      ? [{ label: "What is your preferred partner's religion?", answer: selected.preferred_partner_religion }]
+      : []),
+    { label: "What is the preferred age range you are looking for in a partner?", answer: selected.preferred_partner_age_range },
+    ...ADDITIONAL_QUESTIONNAIRE_QUESTIONS
+      .filter((question) => {
+        if (!question.showWhen) return true
+        const answer = answers[question.showWhen.questionId]
+        return typeof answer === "string" && question.showWhen.values.includes(answer)
+      })
+      .map((question) => ({ label: question.text, answer: answers[question.id] })),
+  ] : []
+
+  return (
+    <div className="mx-auto w-full max-w-[900px] rounded-[18px] border border-[#d9e3e7] bg-white p-4 sm:p-7">
+      <button
+        type="button"
+        onClick={() => selected ? setSelectedUserId(null) : onBack()}
+        className="mb-4 text-sm font-bold text-[#147b86] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
+      >
+        {selected ? "← Back to recommendations" : "← Back to dashboard"}
+      </button>
+      <h1 className="text-2xl font-bold tracking-[-0.03em] text-[#183d4d]">{selected ? "User Profile" : "Recommendations"}</h1>
+
+      {error && (
+        <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+      {loading ? (
+        <div className="mt-8 text-sm text-[#7892a0]" role="status">Loading recommendations…</div>
+      ) : recommendations.length === 0 ? (
+        <section className="mt-6 rounded-[15px] border border-[#d9e3e7] bg-[#f7fafa] p-6 text-sm text-[#7892a0]">
+          You don’t have any partner recommendations right now.
+        </section>
+      ) : !selected ? (
+        <div className="mt-6">
+          <h2 className="rounded-xl border border-[#d9e3e7] bg-[#f5f8f8] px-5 py-4 text-sm font-bold text-[#183d4d]">Your recommendations</h2>
+          <div className="mt-5 space-y-4 sm:space-y-6">
+          {recommendations.map((recommendation) => {
+            const name = [recommendation.first_name, recommendation.surname].filter(Boolean).join(" ") || "Courtium member"
+            return (
+              <button
+                type="button"
+                key={recommendation.candidate_user_id}
+                onClick={() => void openRecommendation(recommendation)}
+                disabled={!!busyUserId}
+                className="flex w-full items-center gap-3 rounded-[14px] border border-[#d9e3e7] bg-white p-4 text-left transition-colors hover:border-[#93c4c6] hover:bg-[#f8fbfb] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86] disabled:opacity-50 sm:gap-5 sm:p-5"
+                aria-label={`View ${name}'s ${gender.toLowerCase() === "female" && recommendation.status === "accepted" ? "profile or date" : "profile"},${recommendation.sandbox_verified ? " sandbox test verified, not proof of identity," : ""} your fit score ${recommendation.user_fit_score}%`}
+              >
+                <RecommendationAvatar recommendation={recommendation} />
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate text-base font-bold text-[#183d4d]">{name}</span>
+                  {recommendation.sandbox_verified && <span className="mt-1 inline-block"><SandboxVerifiedBadge /></span>}
+                  <span className="mt-1 block text-xs text-[#7892a0]">{busyUserId === recommendation.candidate_user_id ? "Checking your date…" : gender.toLowerCase() === "female" && recommendation.status === "accepted" ? "Click to view profile or date" : "Click to view profile"}</span>
+                </div>
+                <span className="rounded-full bg-[#e8f3f4] px-3 py-2 text-center text-xs font-bold text-[#147b86]">{recommendation.user_fit_score}% <span className="hidden sm:inline">Your fit score</span><span className="sm:hidden">fit</span></span>
+                <span className="px-1 text-xl text-[#147b86]" aria-hidden="true">›</span>
+              </button>
+            )
+          })}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-6">
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-[#d9e3e7] bg-[#f5f8f8] p-4 sm:gap-6">
+            <RecommendationAvatar recommendation={selected} />
+            <div className="min-w-0 flex-1">
+              <h2 className="break-words text-lg font-bold text-[#183d4d] sm:text-xl">{selectedName}</h2>
+              {selected.sandbox_verified && <div className="mt-1"><SandboxVerifiedBadge /></div>}
+              <p className="mt-1 text-xs text-[#7892a0]">{typeof selected.age === "number" ? `${selected.age} years old` : "Age unavailable"}</p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs font-semibold text-[#7892a0]">Your fit</p>
+              <p className="text-2xl font-bold text-[#147b86]">{selected.user_fit_score}%</p>
+              <p className="text-xs text-[#7892a0]">Their fit: {selected.candidate_fit_score}%</p>
+            </div>
+          </div>
+          <h3 className="mt-6 text-sm font-bold text-[#183d4d]">Questionnaire responses</h3>
+          <dl className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {profileAnswers.map(({ label, answer }) => (
+              <div key={label} className="min-w-0 rounded-lg border border-[#d9e3e7] p-3">
+                <dt className="text-xs font-semibold leading-4 text-[#7892a0]">{label}</dt>
+                <dd className="mt-2 break-words text-sm font-bold leading-5 text-[#183d4d]">{(Array.isArray(answer) ? answer.join(", ") : answer) || "—"}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+            {isMale && selected.status === "new" && (
+              <>
+                <button type="button" disabled={!!busyUserId} onClick={() => handleAction("not_interested", selected)} className="min-h-11 rounded-lg border border-[#d36a6a] px-6 text-sm font-bold text-[#b34d4d] hover:bg-red-50 disabled:opacity-50">Not Interested</button>
+                <button type="button" disabled={!!busyUserId} onClick={() => handleAction("invite", selected)} className="min-h-11 rounded-lg bg-[#147b86] px-6 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50">{busyUserId ? "Sending…" : "Interested - Send Invite"}</button>
+              </>
+            )}
+            {isMale && selected.status === "invited" && <p className="text-sm font-semibold text-[#4A6B6F]">Invite sent. Waiting for a response.</p>}
+            {!isMale && selected.status === "invited" && (
+              <>
+                <button type="button" disabled={!!busyUserId} onClick={() => setConfirmation({ action: "decline", recommendation: selected })} className="min-h-11 rounded-lg border border-[#d36a6a] px-6 text-sm font-bold text-[#b34d4d] hover:bg-red-50 disabled:opacity-50">Decline Invite</button>
+                <button type="button" disabled={!!busyUserId} onClick={() => setConfirmation({ action: "accept", recommendation: selected })} className="min-h-11 rounded-lg bg-[#147b86] px-6 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50">Accept Invite</button>
+              </>
+            )}
+            {selected.status === "accepted" && <button type="button" onClick={() => onBookDate(selected)} className="min-h-11 rounded-lg bg-[#147b86] px-6 text-sm font-bold text-white hover:bg-[#106b73]">Continue to soft date</button>}
+          </div>
+        </div>
+      )}
+
+      {confirmation && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#173744]/60 px-4 py-6">
+          <section
+            className="w-full max-w-[420px] rounded-[18px] bg-white p-6 shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="recommendation-confirmation-title"
+          >
+            <h2 id="recommendation-confirmation-title" className="text-lg font-bold text-[#183d4d]">
+              {confirmation.action === "accept"
+                ? "Are you sure you want to accept the invite?"
+                : "Are you sure you want to decline the invite?"}
+            </h2>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmation(null)}
+                className="h-10 rounded-xl border border-[#147b86] px-5 text-sm font-bold text-[#147b86]"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                disabled={!!busyUserId}
+                onClick={() => handleAction(confirmation.action, confirmation.recommendation)}
+                className="h-10 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white disabled:opacity-50"
+              >
+                {busyUserId ? "Please wait…" : "Yes"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+type DateBookingRecord = {
+  id: string
+  status: "pending" | "confirmed"
+  proposed_dates: string[]
+  proposed_times: string[] | null
+  confirmed_date: string | null
+  confirmed_time: string | null
+  venue_name: string
+  venue_address: string | null
+  venue_city: string | null
+  my_role: "male" | "female"
+  other_user_id: string
+  other_first_name: string | null
+  created_at: string
+}
+
+type DateVenue = { id: string; name: string; address: string | null; city: string | null }
+
+async function loadMyDateBookings(): Promise<DateBookingRecord[]> {
+  const { data, error } = await supabase.rpc("get_my_date_bookings")
+  if (error) throw error
+  return (data ?? []) as DateBookingRecord[]
+}
+
+async function runDateAction(body: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke("recommendation-action", { body })
+  if (error) throw error
+  if (data?.error) {
+    const failure = new Error(data.error)
+    failure.name = data.actionCompleted ? "CompletedActionNotificationError" : "DateActionError"
+    throw failure
+  }
+  return data
+}
+
+const toIsoDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+
+const todayInLagos = () => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date())
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value
+  return `${part("year")}-${part("month")}-${part("day")}`
+}
+
+const formatLongDate = (iso: string) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  })
+
+const formatDateTime = (date: string, time: string | null | undefined) => {
+  if (!time) return `${formatLongDate(date)} · Time not specified`
+  const [hours, minutes] = time.split(":").map(Number)
+  return `${formatLongDate(date)} · ${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "am" : "pm"} WAT`
+}
+
+function SoftDateGuidance({ booking, onOpenReport }: { booking: DateBookingRecord; onOpenReport?: () => void }) {
+  if (!booking.confirmed_date) return null
+  return (
+    <section className="mb-5 rounded-[18px] border border-[#d9e3e7] bg-white p-5 sm:p-7">
+      <h2 className="text-xl font-bold text-[#183d4d]">Your soft date is confirmed</h2>
+      <p className="mt-2 text-sm text-[#7892a0]">Here are a few things to help you prepare for your date with {booking.other_first_name || "your match"}.</p>
+      <div className="mt-5 rounded-xl bg-[#e8f4f3] p-4">
+        <p className="text-xs font-bold text-[#7892a0]">Soft date</p>
+        <p className="mt-1 text-sm font-bold text-[#147b86]">{formatDateTime(booking.confirmed_date, booking.confirmed_time)} · {booking.venue_name}</p>
+        <p className="mt-1 text-xs text-[#56727c]">{booking.venue_address || "The specific branch has not been chosen yet."}</p>
+      </div>
+      <h3 className="mt-6 text-sm font-bold text-[#183d4d]">Soft Date Tips</h3>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#315b68]">
+        <li>Meet at the agreed public location.</li>
+        <li>Keep your phone charged and accessible.</li>
+        <li>Let someone you trust know where you are going.</li>
+      </ul>
+      <h3 className="mt-6 text-sm font-bold text-[#183d4d]">Possible questions</h3>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#315b68]">
+        <li>What does a meaningful relationship look like to you?</li>
+        <li>What values matter most to you in a partner?</li>
+        <li>What are you building toward in the next few years?</li>
+      </ul>
+      <div className="mt-6 rounded-xl border border-[#f4d49b] bg-[#fff8ed] p-4 text-sm text-[#315b68]">
+        <h3 className="font-bold text-[#cd8525]">Safety reminder</h3>
+        <p className="mt-2">If you feel in danger or notice anything unusual, <button type="button" onClick={onOpenReport} className="font-bold text-[#147b86] underline">report a user</button> in Courtium. If you are in immediate danger, contact local emergency services.</p>
+      </div>
+    </section>
+  )
+}
+
+type ReportMember = { user_id: string; first_name: string; surname: string | null; profile_photo_url: string | null }
+const REPORT_REASONS = ["Inappropriate behaviour", "Harassment", "Safety concern", "Fake identity", "No-show", "Other"]
+
+function ReportUserPage({ onBack }: { onBack: () => void }) {
+  const { authUserId } = useProgress()
+  const [query, setQuery] = useState("")
+  const [member, setMember] = useState<ReportMember | null>(null)
+  const [results, setResults] = useState<ReportMember[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState("")
+  const [reason, setReason] = useState("")
+  const [details, setDetails] = useState("")
+  const [evidence, setEvidence] = useState<File | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [submitted, setSubmitted] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    setResults([])
+    setSearchError("")
+    if (member || query.trim().length < 2) {
+      setSearching(false)
+      return () => { active = false }
+    }
+    setSearching(true)
+    const timer = window.setTimeout(async () => {
+      const { data, error: searchFailure } = await supabase.rpc("search_report_members", { p_query: query.trim() })
+      if (!active) return
+      if (searchFailure) {
+        console.error("Member search failed:", searchFailure)
+        setSearchError("Could not search members. Please try again.")
+      } else setResults((data ?? []) as ReportMember[])
+      setSearching(false)
+    }, 300)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [query, member])
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!member || !reason || !authUserId || busy) {
+      setError("Select a member and a reason for your report.")
+      return
+    }
+    if (evidence && (evidence.size > 10 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(evidence.type))) {
+      setError("Evidence must be a JPEG, PNG, WebP or PDF up to 10 MB.")
+      return
+    }
+    setBusy(true)
+    setError("")
+    let path: string | null = null
+    try {
+      if (evidence) {
+        path = `${authUserId}/${crypto.randomUUID()}`
+        const { error: uploadError } = await supabase.storage.from("report-evidence").upload(path, evidence, { contentType: evidence.type })
+        if (uploadError) { path = null; throw uploadError }
+      }
+      const { error: submitError } = await supabase.rpc("submit_user_report", {
+        p_reported_user_id: member.user_id,
+        p_reason: reason,
+        p_details: details,
+        p_evidence_path: path,
+      })
+      if (submitError) throw submitError
+      setSubmitted(true)
+    } catch (failure) {
+      console.error("Report submission failed:", failure)
+      if (path) {
+        const { error: cleanupError } = await supabase.storage.from("report-evidence").remove([path])
+        if (cleanupError) console.error("Unsubmitted report evidence cleanup failed:", cleanupError)
+      }
+      setError("We couldn't confirm your report was submitted. Please try again or contact Courtium for help.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="mx-auto min-h-[600px] w-full max-w-[900px] rounded-[18px] border border-[#d9e3e7] bg-white p-5 sm:p-10">
+      <h1 className="text-2xl font-bold text-[#183d4d]">Report a User</h1>
+      {submitted ? (
+        <div className="mt-8" role="status">
+          <p className="text-sm text-[#315b68]">Your report has been submitted to the Courtium team. Thank you for letting us know.</p>
+          <button type="button" onClick={onBack} className="mt-5 font-bold text-[#147b86] underline">Back to dashboard</button>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="mt-8 space-y-7">
+          <div>
+            <label htmlFor="report-member" className="block text-sm font-bold text-[#183d4d]">Who are you reporting?</label>
+            <input id="report-member" value={query} maxLength={100} onChange={(event) => { setQuery(event.target.value); setMember(null) }} placeholder="Search for a Courtium member" autoComplete="off" className="mt-2 h-11 w-full rounded-lg border border-[#d9e3e7] px-4 text-sm text-[#183d4d] outline-[#147b86]" />
+            {member ? <p className="mt-2 text-sm text-[#147b86]">Selected: {member.first_name} {member.surname}</p> : query.trim().length < 2 ? <p className="mt-2 text-xs text-[#7892a0]">Enter at least two characters to search your confirmed-date partners.</p> : (
+              <div aria-live="polite" className="mt-2">
+                {searching && <p className="text-xs text-[#7892a0]">Searching…</p>}
+                {searchError && <p role="alert" className="text-xs text-red-700">{searchError}</p>}
+                {!searching && !searchError && results.length === 0 && <p className="text-xs text-[#7892a0]">No confirmed-date partners found.</p>}
+                {results.length > 0 && <ul className="max-h-60 overflow-auto rounded-lg border border-[#d9e3e7]">
+                  {results.map((result) => <li key={result.user_id}><button type="button" onClick={() => { setMember(result); setQuery(`${result.first_name} ${result.surname || ""}`.trim()) }} className="flex w-full items-center gap-3 p-3 text-left text-sm text-[#183d4d] hover:bg-[#eefafa] focus:bg-[#eefafa]">
+                    {result.profile_photo_url ? <img src={result.profile_photo_url} alt="" className="h-10 w-10 rounded-full object-cover" /> : <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#e8f3f4] font-bold text-[#147b86]">{result.first_name.charAt(0)}</span>}
+                    <span>{result.first_name} {result.surname}</span>
+                  </button></li>)}
+                </ul>}
+              </div>
+            )}
+          </div>
+          <fieldset>
+            <legend className="text-sm font-bold text-[#183d4d]">What are you reporting?</legend>
+            <p className="mt-1 text-xs text-[#7892a0]">Select one reason.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {REPORT_REASONS.map((item) => <label key={item} className="flex cursor-pointer items-center gap-2 rounded-lg border border-[#d9e3e7] bg-[#f7fafa] p-3 text-sm font-semibold text-[#183d4d]"><input type="radio" name="report-reason" value={item} checked={reason === item} onChange={() => setReason(item)} />{item}</label>)}
+            </div>
+          </fieldset>
+          <div className="grid gap-5 md:grid-cols-[2fr_1fr]">
+            <div><label htmlFor="report-details" className="block text-sm font-bold text-[#183d4d]">Describe what happened <span className="font-normal text-[#7892a0]">(optional)</span></label><textarea id="report-details" value={details} onChange={(event) => setDetails(event.target.value)} maxLength={5000} placeholder="Add any details you want Courtium to know." className="mt-2 min-h-28 w-full rounded-lg border border-[#d9e3e7] p-3 text-sm text-[#183d4d] outline-[#147b86]" /></div>
+            <div><label htmlFor="report-evidence" className="block text-sm font-bold text-[#183d4d]">Upload evidence <span className="font-normal text-[#7892a0]">(optional)</span></label><input id="report-evidence" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => setEvidence(event.target.files?.[0] || null)} className="mt-2 block w-full rounded-lg border border-dashed border-[#c8d8da] bg-[#f7fafa] p-3 text-xs text-[#315b68] file:mr-2 file:rounded file:border-0 file:bg-[#e8f3f4] file:p-2 file:font-bold file:text-[#147b86]" /><p className="mt-1 text-xs text-[#7892a0]">JPEG, PNG, WebP or PDF, up to 10 MB.</p></div>
+          </div>
+          <p className="text-xs text-[#7892a0]">If you are in immediate danger, contact local emergency services.</p>
+          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end"><button type="button" disabled={busy} onClick={onBack} className="h-11 rounded-lg border border-[#147b86] px-6 text-sm font-bold text-[#147b86]">Cancel</button><button type="submit" disabled={busy} className="h-11 rounded-lg bg-[#147b86] px-6 text-sm font-bold text-white disabled:opacity-50">{busy ? "Submitting…" : "Submit report"}</button></div>
+        </form>
+      )}
+    </section>
+  )
+}
+
+function TwoDatePicker({
+  selected,
+  onChange,
+}: {
+  selected: string[]
+  onChange: (dates: string[]) => void
+}) {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const minDate = new Date(today)
+  minDate.setDate(minDate.getDate() + 1)
+  const maxDate = new Date(today)
+  maxDate.setDate(maxDate.getDate() + 90)
+
+  const [month, setMonth] = useState(() => new Date(minDate.getFullYear(), minDate.getMonth(), 1))
+  const firstWeekday = (month.getDay() + 6) % 7
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
+  const canGoBack = month > new Date(minDate.getFullYear(), minDate.getMonth(), 1)
+  const canGoForward = new Date(month.getFullYear(), month.getMonth() + 1, 1) <= maxDate
+
+  const toggle = (iso: string) => {
+    if (selected.includes(iso)) onChange(selected.filter((d) => d !== iso))
+    else if (selected.length < 2) onChange([...selected, iso].sort())
+  }
+
+  return (
+    <div className="w-full rounded-xl border border-[#d9e3e7] bg-white p-4 sm:p-5">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-bold text-[#183d4d]">
+          {month.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}
+        </span>
+        <div className="flex items-center">
+        <button
+          type="button"
+          aria-label="Previous month"
+          disabled={!canGoBack}
+          onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
+          className="h-8 w-8 rounded-lg text-[#147b86] hover:bg-[#eefafa] disabled:opacity-30"
+        >
+          ‹
+        </button>
+        <button
+          type="button"
+          aria-label="Next month"
+          disabled={!canGoForward}
+          onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+          className="h-8 w-8 rounded-lg text-[#147b86] hover:bg-[#eefafa] disabled:opacity-30"
+        >
+          ›
+        </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-xs font-semibold text-[#7892a0]">
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => (
+          <span key={i}>{d}</span>
+        ))}
+      </div>
+      <div className="mt-1 grid grid-cols-7 gap-1">
+        {Array.from({ length: firstWeekday }).map((_, i) => (
+          <span key={`pad-${i}`} />
+        ))}
+        {Array.from({ length: daysInMonth }).map((_, i) => {
+          const date = new Date(month.getFullYear(), month.getMonth(), i + 1)
+          const iso = toIsoDate(date)
+          const isSelected = selected.includes(iso)
+          const outOfRange = date < minDate || date > maxDate
+          const limitReached = !isSelected && selected.length >= 2
+          return (
+            <button
+              key={iso}
+              type="button"
+              aria-label={formatLongDate(iso)}
+              aria-pressed={isSelected}
+              disabled={outOfRange || limitReached}
+              onClick={() => toggle(iso)}
+              className={[
+                "mx-auto flex h-10 w-10 max-w-full items-center justify-center rounded-full text-sm",
+                isSelected
+                  ? "bg-[#147b86] font-bold text-white"
+                  : "text-[#183d4d] hover:bg-[#eefafa] disabled:text-[#c4d1d6] disabled:hover:bg-transparent",
+              ].join(" ")}
+            >
+              {i + 1}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function DatesPage({
+  recommendation,
+  onBack,
+  onOpenRecommendations,
+}: {
+  recommendation: RecommendationRecord | null
+  onBack: () => void
+  onOpenRecommendations: () => void
+}) {
+  const { gender } = useProgress()
+  const isMale = String(gender || "").toLowerCase() === "male"
+  const [bookings, setBookings] = useState<DateBookingRecord[]>([])
+  const [acceptedMatches, setAcceptedMatches] = useState<RecommendationRecord[]>([])
+  const [venues, setVenues] = useState<DateVenue[]>([])
+  const [loading, setLoading] = useState(true)
+  const [hasLoaded, setHasLoaded] = useState(false)
+  const [identityVerified, setIdentityVerified] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const [bookingFor, setBookingFor] = useState<RecommendationRecord | null>(recommendation)
+  const [selectedDates, setSelectedDates] = useState<string[]>([])
+  const [selectedTimes, setSelectedTimes] = useState<Record<string, string>>({})
+  const [venueId, setVenueId] = useState("")
+  const [chosenDates, setChosenDates] = useState<Record<string, string>>({})
+  const [legacyBranches, setLegacyBranches] = useState<Record<string, string>>({})
+
+  const refresh = async () => {
+    const [bookingResult, verificationResult, venueResult] = await Promise.all([
+      loadMyDateBookings(),
+      supabase.from("sandbox_identity_verifications").select("user_id").maybeSingle(),
+      supabase.rpc("get_my_date_venues"),
+    ])
+    if (verificationResult.error) throw verificationResult.error
+    if (venueResult.error) throw venueResult.error
+    const recommendationResult = verificationResult.data ? await loadMyRecommendations() : []
+    setIdentityVerified(!!verificationResult.data)
+    setBookings(bookingResult)
+    setAcceptedMatches(recommendationResult.filter((item) => item.status === "accepted"))
+    setVenues((venueResult.data ?? []) as DateVenue[])
+    setHasLoaded(true)
+  }
+
+  useEffect(() => {
+    let active = true
+    refresh()
+      .catch((loadError) => {
+        console.error("Dates load failed:", loadError)
+        if (active) setError("We couldn't load your dates. Please try again.")
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const run = async (body: Record<string, unknown>, success: string) => {
+    setBusy(true)
+    setError("")
+    try {
+      await runDateAction(body)
+      setNotice(success)
+      setBookingFor(null)
+      setSelectedDates([])
+      setSelectedTimes({})
+      setVenueId("")
+      await refresh()
+    } catch (actionError) {
+      console.error("Date action failed:", actionError)
+      setError(
+        actionError instanceof Error
+          ? actionError.message
+          : "We couldn't complete that action. Please try again.",
+      )
+      if (actionError?.name === "CompletedActionNotificationError") {
+        setNotice("")
+        setBookingFor(null)
+        try {
+          await refresh()
+        } catch (refreshError) {
+          console.error("Dates refresh after action failed:", refreshError)
+          setError("Your action was saved, but we couldn't refresh your dates. Please reload this page.")
+        }
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectExistingBranch = async (bookingId: string) => {
+    setBusy(true)
+    setError("")
+    setNotice("")
+    let saved = false
+    try {
+      const { error: branchError } = await supabase.rpc("select_existing_date_branch", {
+        p_booking_id: bookingId,
+        p_venue_id: legacyBranches[bookingId],
+      })
+      if (branchError) throw branchError
+      saved = true
+      await refresh()
+      setNotice("The Coldstone branch has been saved. Your date can see it on their Dates page; please also let them know.")
+    } catch (branchError) {
+      console.error("Branch selection failed:", branchError)
+      setError(saved ? "The branch was saved, but we couldn't refresh your dates. Please reload this page." : branchError instanceof Error ? branchError.message : "We couldn't save the branch. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const bookedPartnerIds = new Set(bookings.map((b) => b.other_user_id))
+  const selectedBooking = !isMale && recommendation
+    ? bookings.find((booking) => booking.other_user_id === recommendation.candidate_user_id)
+    : undefined
+  const bookable = isMale
+    ? []
+    : acceptedMatches.filter((m) => !selectedBooking && !bookedPartnerIds.has(m.candidate_user_id))
+  const formTarget = bookingFor && !isMale && !bookedPartnerIds.has(bookingFor.candidate_user_id) ? bookingFor : null
+  const visibleBookings = selectedBooking ? [selectedBooking] : bookings
+  const branchesAvailable = venues.some((venue) => !!venue.address)
+  const today = todayInLagos()
+  const pastBookings = visibleBookings
+    .filter((booking): booking is DateBookingRecord & { confirmed_date: string } =>
+      booking.status === "confirmed" && booking.confirmed_date !== null && booking.confirmed_date < today,
+    )
+    .sort((a, b) => b.confirmed_date.localeCompare(a.confirmed_date))
+  const pastBookingIds = new Set(pastBookings.map((booking) => booking.id))
+  const currentBookings = visibleBookings.filter((booking) => !pastBookingIds.has(booking.id))
+
+  return (
+    <div className="mx-auto w-full max-w-[900px] rounded-[18px] border border-[#d9e3e7] bg-white p-4 sm:p-7">
+      <button type="button" onClick={onBack} className="mb-5 text-sm font-bold text-[#147b86] hover:underline">
+        Back
+      </button>
+      <h1 className="text-2xl font-bold text-[#183d4d]">Dates</h1>
+
+      {notice && (
+        <p role="status" className="mt-4 rounded-xl bg-[#eefafa] px-4 py-3 text-sm font-semibold text-[#147b86]">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-4 rounded-xl bg-[#fdf1f1] px-4 py-3 text-sm font-semibold text-[#b42318]">
+          {error}
+        </p>
+      )}
+      {!loading && hasLoaded && !identityVerified && (
+        <p className="mt-4 rounded-xl bg-[#eefafa] px-4 py-3 text-sm text-[#147b86]">
+          Verify your identity to view accepted recommendations for booking.{" "}
+          <button type="button" onClick={onOpenRecommendations} className="font-bold underline">Open recommendations</button>
+        </p>
+      )}
+
+      {loading ? (
+        <p className="mt-6 text-sm text-[#7892a0]">Loading your dates…</p>
+      ) : !hasLoaded ? null : formTarget ? (
+        <section className="mt-8">
+          <h2 className="text-sm font-bold text-[#183d4d]">Choose two available days for a soft date</h2>
+          <p className="mt-1 text-xs text-[#7892a0]">Select exactly two preferred dates and a time for each, for your soft date with {formTarget.first_name || "your match"}.</p>
+          <div className="mt-4 grid items-start gap-5 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+            <TwoDatePicker selected={selectedDates} onChange={(dates) => {
+              setSelectedDates(dates)
+              setSelectedTimes((times) => Object.fromEntries(Object.entries(times).filter(([date]) => dates.includes(date))))
+            }} />
+            <div className="space-y-5">
+              <div className="rounded-xl border border-[#d9e3e7] bg-[#f5f8f8] p-4">
+                <h3 className="text-sm font-bold text-[#183d4d]">Selected days &amp; times</h3>
+                <p className="mt-1 text-xs text-[#7892a0]">All times are Nigeria time (WAT).</p>
+                {selectedDates.length === 0 && <p className="mt-3 text-xs text-[#7892a0]">Choose two dates on the calendar.</p>}
+                <div className="mt-3 space-y-3">
+                  {selectedDates.map((date) => (
+                    <div key={date} className="rounded-lg bg-[#e8f3f4] p-3">
+                      <label htmlFor={`time-${date}`} className="block text-xs font-bold text-[#147b86]">{formatLongDate(date)}</label>
+                      <input id={`time-${date}`} type="time" required value={selectedTimes[date] || ""} onChange={(event) => setSelectedTimes((times) => ({ ...times, [date]: event.target.value }))} className="mt-2 h-10 w-full rounded-lg border border-[#cbdfe1] bg-white px-3 text-sm text-[#183d4d] focus:outline-2 focus:outline-[#147b86]" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label htmlFor="date-venue" className="mb-1 block text-sm font-bold text-[#183d4d]">{branchesAvailable ? "Select a Coldstone branch" : "Select your preferred venue"}</label>
+                <p className="mb-2 text-xs text-[#7892a0]">We will always recommend a public place for your security.</p>
+                <select id="date-venue" value={venueId} onChange={(event) => setVenueId(event.target.value)} className="h-11 w-full rounded-xl border border-[#d9e3e7] bg-white px-3 text-sm text-[#183d4d]">
+                  <option value="">{venues.length ? (branchesAvailable ? "Select a branch" : "Select a venue") : "No venues available yet"}</option>
+                  {venues.map((venue) => <option key={venue.id} value={venue.id}>{venue.name}{venue.address ? ` — ${venue.address}` : ""}</option>)}
+                </select>
+                {branchesAvailable ? venueId && <p className="mt-2 text-xs text-[#7892a0]">{venues.find((venue) => venue.id === venueId)?.address}</p> : <p className="mt-2 text-xs text-[#7892a0]">The specific branch will be chosen later.</p>}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button type="button" disabled={busy} onClick={() => {
+              setBookingFor(null)
+              setSelectedDates([])
+              setSelectedTimes({})
+              setVenueId("")
+            }} className="h-11 rounded-xl border border-[#147b86] px-6 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-50">Cancel</button>
+            <button
+              type="button"
+              disabled={busy || selectedDates.length !== 2 || selectedDates.some((date) => !selectedTimes[date]) || !venueId}
+              onClick={() =>
+                run(
+                  {
+                    action: "date_create",
+                    candidateUserId: formTarget.candidate_user_id,
+                    dates: selectedDates,
+                    times: selectedDates.map((date) => selectedTimes[date]),
+                    venueId,
+                  },
+                  `Your date booking has been sent to ${formTarget.first_name} to confirm`,
+                )
+              }
+              className="h-11 rounded-xl bg-[#147b86] px-6 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50"
+            >
+              {busy ? "Submitting…" : "Submit"}
+            </button>
+          </div>
+        </section>
+      ) : (
+        <div className="mt-6 space-y-4">
+          {bookable.map((match) => (
+            <section
+              key={match.candidate_user_id}
+              className="flex flex-col gap-3 rounded-[18px] border border-[#d9e3e7] bg-white p-5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <p className="text-sm font-semibold text-[#183d4d]">
+                {match.first_name} is waiting for you to book a soft date.
+              </p>
+              <button
+                type="button"
+                onClick={() => setBookingFor(match)}
+                className="h-10 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73]"
+              >
+                Book a date
+              </button>
+            </section>
+          ))}
+
+          {currentBookings.map((booking) => {
+            const name = booking.other_first_name || "your match"
+            const awaitingMe = booking.status === "pending" && booking.my_role === "male"
+            const chosen = chosenDates[booking.id] ?? ""
+            return (
+              <section key={booking.id} className="rounded-[18px] border border-[#d9e3e7] bg-white p-4 sm:p-6">
+                <div className="rounded-xl border border-[#d9e3e7] bg-[#f5f8f8] p-4 sm:p-5">
+                  <h2 className="text-lg font-bold text-[#183d4d]">{awaitingMe ? "Confirm your soft date" : `Soft date with ${name}`}</h2>
+                  {awaitingMe && <p className="mt-2 text-sm text-[#7892a0]">{name} selected two available days. Choose the date and time that works for you.</p>}
+                </div>
+                <div className="mt-5 grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                  <div>
+
+                {booking.status === "confirmed" && booking.confirmed_date && (
+                  <p className="mt-3 text-sm font-semibold text-[#147b86]">
+                    Booked for {formatDateTime(booking.confirmed_date, booking.confirmed_time)}
+                  </p>
+                )}
+
+                {booking.status === "pending" && !awaitingMe && (
+                  <div className="mt-3">
+                    <p className="text-sm font-semibold text-[#4A6B6F]">
+                      Your date booking has been sent to {name} to confirm.
+                    </p>
+                    <ul className="mt-3 space-y-2">
+                      {booking.proposed_dates.map((date, index) => (
+                        <li key={date} className="rounded-xl border border-[#d9e3e7] p-4 text-sm font-bold text-[#183d4d]">
+                          {formatDateTime(date, booking.proposed_times?.[index])}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {awaitingMe && (
+                  <fieldset className="mt-4">
+                    <legend className="mb-2 text-sm font-semibold text-[#315b68]">
+                      Choose the date that works for you
+                    </legend>
+                    <div className="space-y-2">
+                      {booking.proposed_dates.map((iso, index) => (
+                        <label key={iso} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-4 text-sm text-[#183d4d] ${chosen === iso ? "border-[#147b86] bg-[#f2fafa]" : "border-[#d9e3e7] bg-white"}`}>
+                          <input
+                            type="radio"
+                            name={`booking-${booking.id}`}
+                            checked={chosen === iso}
+                            onChange={() => setChosenDates((prev) => ({ ...prev, [booking.id]: iso }))}
+                          />
+                          <span><span className="block font-bold">{formatDateTime(iso, booking.proposed_times?.[index])}</span><span className="mt-1 block text-xs text-[#7892a0]">Proposed soft-date day</span></span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                  </div>
+                  <div className="rounded-xl border border-[#9acbd0] bg-[#f5f8f8] p-4">
+                    <p className="text-xs font-semibold text-[#7892a0]">Preferred venue</p>
+                    <p className="mt-2 text-sm font-bold text-[#183d4d]">{booking.venue_name}</p>
+                    {booking.venue_address ? <p className="mt-1 text-xs text-[#7892a0]">{booking.venue_address}</p> : <p className="mt-1 text-xs text-[#7892a0]">The specific branch has not been chosen yet.</p>}
+                    {!booking.venue_address && branchesAvailable && booking.my_role === "female" && (
+                      <div className="mt-4">
+                        <label htmlFor={`branch-${booking.id}`} className="block text-xs font-bold text-[#183d4d]">Choose a Coldstone branch</label>
+                        <select id={`branch-${booking.id}`} value={legacyBranches[booking.id] || ""} onChange={(event) => setLegacyBranches((branches) => ({ ...branches, [booking.id]: event.target.value }))} className="mt-2 h-10 w-full rounded-lg border border-[#d9e3e7] bg-white px-2 text-sm text-[#183d4d]">
+                          <option value="">Select a branch</option>
+                          {venues.map((venue) => <option key={venue.id} value={venue.id}>{venue.name} — {venue.address}</option>)}
+                        </select>
+                        <button type="button" disabled={busy || !legacyBranches[booking.id]} onClick={() => selectExistingBranch(booking.id)} className="mt-3 rounded-lg bg-[#147b86] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Save branch</button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      run({ action: "date_cancel", bookingId: booking.id }, "The date has been cancelled.")
+                    }
+                    className="h-10 rounded-xl border border-[#147b86] px-5 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-50"
+                  >
+                    Cancel date
+                  </button>
+                  {awaitingMe && (
+                    <button
+                      type="button"
+                      disabled={busy || !chosen}
+                      onClick={() =>
+                        run(
+                          { action: "date_confirm", bookingId: booking.id, chosenDate: chosen },
+                          "Your soft date is confirmed.",
+                        )
+                      }
+                      className="h-10 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50"
+                    >
+                      Confirm date
+                    </button>
+                  )}
+                </div>
+              </section>
+            )
+          })}
+
+          {!bookable.length && !bookings.length && (
+            <p className="rounded-[18px] border border-[#d9e3e7] bg-white p-6 text-sm text-[#7892a0]">
+              You have no dates yet. Dates appear here once an invite has been accepted.
+            </p>
+          )}
+
+          <section aria-labelledby="past-dates-heading" className="rounded-[18px] border border-[#d9e3e7] bg-[#f7fafa] p-4 sm:p-6">
+            <h2 id="past-dates-heading" className="text-lg font-bold text-[#183d4d]">Past booked dates</h2>
+            <p className="mt-1 text-xs text-[#7892a0]">Past confirmed bookings are shown here; attendance is not tracked.</p>
+            {pastBookings.length ? (
+              <ul className="mt-4 space-y-3">
+                {pastBookings.map((booking) => (
+                  <li key={booking.id} className="rounded-xl border border-[#d9e3e7] bg-white p-4">
+                    <p className="font-bold text-[#183d4d]">Soft date with {booking.other_first_name || "your match"}</p>
+                    <p className="mt-2 text-sm text-[#147b86]">{formatDateTime(booking.confirmed_date, booking.confirmed_time)}</p>
+                    <p className="mt-1 text-sm text-[#7892a0]">{booking.venue_name}{booking.venue_address ? ` · ${booking.venue_address}` : ""}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-4 text-sm text-[#7892a0]">No past booked dates yet.</p>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function DatePushSettings() {
+  const [enabled, setEnabled] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [publicKey, setPublicKey] = useState<string | null>(null)
+  const [checked, setChecked] = useState(false)
+  const supported = typeof window !== "undefined" && window.isSecureContext &&
+    "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
+
+  useEffect(() => {
+    if (!supported) return
+    let active = true
+    const check = async () => {
+      const { data: key, error: keyError } = await supabase.rpc("get_date_push_public_key")
+      if (keyError) throw keyError
+      if (active) setPublicKey(typeof key === "string" && key ? key : null)
+      const registration = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL)
+      const subscription = await registration?.pushManager.getSubscription()
+      if (!subscription) return
+      const { data, error: checkError } = await supabase.rpc("has_date_push_subscription", { p_endpoint: subscription.endpoint })
+      if (checkError) throw checkError
+      if (active) setEnabled(!!data && Notification.permission === "granted")
+    }
+    check().catch((checkError) => {
+      console.error("Notification settings check failed:", checkError)
+      if (active) setError("We couldn't check notification settings. Please try again.")
+    }).finally(() => { if (active) setChecked(true) })
+    return () => { active = false }
+  }, [supported])
+
+  const change = async () => {
+    setError("")
+    setBusy(true)
+    try {
+      if (!enabled) {
+        if (!publicKey) throw new Error("Date reminders are not configured yet.")
+        const permission = await Notification.requestPermission()
+        if (permission !== "granted") throw new Error("Notification permission was not granted. Change it in your browser settings to receive reminders.")
+        const bytes = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - publicKey.length % 4) % 4)), (character) => character.charCodeAt(0))
+        const registration = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}courtium-push-sw.js`)
+        let subscription = await registration.pushManager.getSubscription()
+        if (subscription?.options.applicationServerKey) {
+          const existingKey = new Uint8Array(subscription.options.applicationServerKey)
+          if (existingKey.length !== bytes.length || existingKey.some((byte, index) => byte !== bytes[index])) {
+            const { error: removeError } = await supabase.rpc("remove_date_push_subscription", { p_endpoint: subscription.endpoint })
+            if (removeError) throw removeError
+            if (!await subscription.unsubscribe()) throw new Error("The old notification subscription could not be removed.")
+            subscription = null
+          }
+        }
+        subscription = subscription || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes })
+        const details = subscription.toJSON()
+        if (!details.keys?.p256dh || !details.keys.auth) throw new Error("The browser returned an incomplete notification subscription.")
+        const { error: saveError } = await supabase.rpc("save_date_push_subscription", {
+          p_endpoint: subscription.endpoint, p_p256dh: details.keys.p256dh, p_auth: details.keys.auth,
+        })
+        if (saveError) throw saveError
+        setEnabled(true)
+      } else {
+        const registration = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL)
+        const subscription = await registration?.pushManager.getSubscription()
+        if (subscription) {
+          const { error: removeError } = await supabase.rpc("remove_date_push_subscription", { p_endpoint: subscription.endpoint })
+          if (removeError) throw removeError
+          setEnabled(false)
+          if (!await subscription.unsubscribe()) throw new Error("Reminders were disabled, but the browser subscription could not be removed.")
+        } else {
+          setEnabled(false)
+        }
+      }
+    } catch (notificationError) {
+      console.error("Notification settings update failed:", notificationError)
+      setError(notificationError instanceof Error ? notificationError.message : "We couldn't update notifications. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="mb-5 rounded-[15px] border border-[#d9e3e7] bg-white p-5">
+      <h2 className="text-sm font-bold text-[#183d4d]">Soft date notifications</h2>
+      <p className="mt-1 text-xs leading-5 text-[#7892a0]">Get a reminder on your date day and a nearby alert while the Location screen is open. Notifications require permission; on iPhone, add Courtium to your Home Screen first.</p>
+      {!supported ? <p className="mt-2 text-xs text-[#7892a0]">Push notifications are unavailable in this browser or connection.</p> : (
+        <button type="button" disabled={busy || !checked || (!enabled && !publicKey)} onClick={change} className="mt-3 rounded-lg border border-[#147b86] px-4 py-2 text-xs font-bold text-[#147b86] disabled:opacity-50">{busy ? "Updating…" : enabled ? "Turn off notifications" : "Enable notifications"}</button>
+      )}
+      {supported && checked && !publicKey && <p className="mt-2 text-xs text-[#7892a0]">Date reminders are temporarily unavailable.</p>}
+      {error && <p role="alert" className="mt-2 text-xs text-[#b42318]">{error}</p>}
+    </section>
+  )
+}
+
+function LocationPage({ onBack }: { onBack: () => void }) {
+  const [bookings, setBookings] = useState<DateBookingRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [selectedId, setSelectedId] = useState("")
+  const [session, setSession] = useState<{ bookingId: string; leaseId: string } | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [status, setStatus] = useState("off")
+  const [error, setError] = useState("")
+  const mounted = useRef(false)
+  const nearbyNotified = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    loadMyDateBookings().then((items) => {
+      if (!mounted.current) return
+      const today = items.filter((booking) => booking.status === "confirmed" && booking.confirmed_date === todayInLagos())
+      setBookings(today)
+      setSelectedId(today[0]?.id || "")
+    }).catch((loadError) => {
+      console.error("Location dates load failed:", loadError)
+      if (mounted.current) setError("We couldn't load your dates. Please reload this page.")
+    }).finally(() => {
+      if (mounted.current) setLoading(false)
+    })
+    return () => { mounted.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (!session) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stopWhenHidden = () => {
+      if (document.visibilityState !== "visible") {
+        setError("Location sharing stopped because this screen is no longer visible.")
+        setSession(null)
+      }
+    }
+    document.addEventListener("visibilitychange", stopWhenHidden)
+    const update = async (position?: GeolocationPosition) => {
+      const { data, error: updateError } = await supabase.rpc("date_location_update", {
+        p_booking_id: session.bookingId,
+        p_lease_id: session.leaseId,
+        p_latitude: position?.coords.latitude ?? null,
+        p_longitude: position?.coords.longitude ?? null,
+        p_accuracy: position?.coords.accuracy ?? null,
+      })
+      if (updateError) throw updateError
+      return data as string
+    }
+    const tick = async () => {
+      try {
+        let nextStatus = await update()
+        if (!active) return
+        if (nextStatus !== "waiting_for_partner") {
+          const position = await new Promise<GeolocationPosition>((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }),
+          )
+          if (!active || document.visibilityState !== "visible") return
+          nextStatus = await update(position)
+        }
+        if (!active) return
+        setStatus(nextStatus)
+        if (nextStatus === "nearby" && !nearbyNotified.current) {
+          nearbyNotified.current = true
+          if ("Notification" in window && Notification.permission === "granted" && "serviceWorker" in navigator) {
+            navigator.serviceWorker.getRegistration().then((registration) =>
+              registration?.showNotification("Your date may be nearby", {
+                body: "Open Courtium to see your date location status.",
+                tag: `date-nearby-${session.bookingId}`,
+              }),
+            ).catch((notificationError) => console.error("Nearby notification failed:", notificationError))
+          }
+        }
+        timer = setTimeout(tick, 10000)
+      } catch (locationError) {
+        console.error("Location check failed:", locationError)
+        if (active) {
+          setError("Location could not be checked. Check location permission and your connection, then try again.")
+          setSession(null)
+        }
+      }
+    }
+    tick()
+    return () => {
+      active = false
+      if (timer) clearTimeout(timer)
+      document.removeEventListener("visibilitychange", stopWhenHidden)
+      supabase.rpc("date_location_stop", { p_booking_id: session.bookingId, p_lease_id: session.leaseId })
+        .then(({ error: stopError }) => { if (stopError) console.error("Location stop failed; the session will expire:", stopError) })
+    }
+  }, [session])
+
+  const begin = async () => {
+    if (!navigator.geolocation || !window.isSecureContext) {
+      setError("Location requires a supported browser and a secure HTTPS connection.")
+      return
+    }
+    setStarting(true)
+    setError("")
+    nearbyNotified.current = false
+    try {
+      const { data, error: startError } = await supabase.rpc("date_location_start", { p_booking_id: selectedId })
+      if (startError) throw startError
+      if (!data) throw new Error("Location session could not be started")
+      if (!mounted.current || document.visibilityState !== "visible") {
+        const { error: stopError } = await supabase.rpc("date_location_stop", { p_booking_id: selectedId, p_lease_id: data })
+        if (stopError) console.error("Location stop failed; the session will expire:", stopError)
+        return
+      }
+      setStatus("waiting_for_partner")
+      setSession({ bookingId: selectedId, leaseId: data })
+    } catch (startError) {
+      console.error("Location start failed:", startError)
+      if (mounted.current) setError("We couldn't start location sharing. Check your date and branch, then try again.")
+    } finally {
+      if (mounted.current) setStarting(false)
+    }
+  }
+
+  const selected = bookings.find((booking) => booking.id === selectedId)
+  const statusText: Record<string, string> = {
+    waiting_for_partner: "Waiting for your date to turn on location…",
+    locating: "Checking both locations…",
+    inaccurate: "Your location isn't accurate enough yet. Try moving to an open area.",
+    searching: "Looking for your date nearby…",
+    nearby: "Your date may be nearby.",
+  }
+  return (
+    <div className="mx-auto min-h-[550px] w-full max-w-[900px] rounded-[18px] border border-[#d9e3e7] bg-white p-4 sm:p-7">
+      <button type="button" onClick={onBack} className="mb-5 text-sm font-bold text-[#147b86] hover:underline">Back</button>
+      <h1 className="text-2xl font-bold text-[#183d4d]">Location</h1>
+      <p className="mt-2 text-sm text-[#7892a0]">Connect with your date at your selected Coldstone branch.</p>
+      <div className="mt-5"><DatePushSettings /></div>
+      {error && <p role="alert" className="mt-4 rounded-xl bg-[#fdf1f1] p-4 text-sm text-[#b42318]">{error}</p>}
+      {loading ? <p className="mt-8 text-sm text-[#7892a0]">Loading your dates…</p> : !bookings.length ? (
+        <p className="mt-8 rounded-xl bg-[#f5f8f8] p-6 text-sm text-[#7892a0]">You have no confirmed dates today. Location is available on the date day in Nigeria time.</p>
+      ) : (
+        <section className="mt-8 rounded-2xl border border-[#d9e3e7] bg-[#f5f8f8] p-5 sm:p-9">
+          <label htmlFor="location-date" className="text-sm font-bold text-[#183d4d]">Today's date</label>
+          <select id="location-date" disabled={!!session || starting} value={selectedId} onChange={(event) => setSelectedId(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-[#d9e3e7] bg-white px-3 text-sm text-[#183d4d]">
+            {bookings.map((booking) => <option key={booking.id} value={booking.id}>{booking.other_first_name || "Your date"} — {booking.confirmed_time ? formatDateTime(booking.confirmed_date!, booking.confirmed_time) : "Time not specified"}</option>)}
+          </select>
+          <div className="mx-auto mt-8 max-w-[500px]">
+            <p className="text-sm font-bold text-[#268877]">{session ? "Location is on" : "Location is off"}</p>
+            <h2 className="mt-2 text-xl font-bold text-[#183d4d]">{session ? "Connecting you to your date" : "Turn on location to connect"}</h2>
+            <p className="mt-2 text-sm leading-6 text-[#7892a0]">Both of you must opt in and keep this screen open on your date day. Sharing stops when either turns it off, and expires shortly after either screen closes or loses connection. Your exact location is never shown to your date.</p>
+            <div className="mt-6 rounded-xl border border-[#d9e3e7] bg-white p-4">
+              <p className="text-xs font-semibold text-[#7892a0]">Venue</p>
+              <p className="mt-1 text-sm font-bold text-[#183d4d]">{selected?.venue_name}</p>
+              <p className="mt-1 text-xs text-[#7892a0]">{selected?.venue_address || "A Coldstone branch must be selected on the Dates page first."}</p>
+            </div>
+            {session && <div role="status" aria-live="polite" className="mt-4 rounded-xl border border-[#d9e3e7] bg-white p-4"><p className="text-xs font-semibold text-[#7892a0]">Status</p><p className="mt-1 text-sm font-bold text-[#147b86]">{statusText[status]}</p></div>}
+            <button type="button" disabled={starting || (!session && !selected?.venue_address)} onClick={() => session ? setSession(null) : begin()} className="mt-5 h-11 rounded-xl bg-[#147b86] px-5 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-50">{starting ? "Starting…" : session ? "Turn off location" : "Turn on location"}</button>
+          </div>
+        </section>
+      )}
     </div>
   )
 }
@@ -4238,20 +6543,36 @@ type Screen =
   | "continue-dashboard"
   | "questionnaire"
   | "selfie"
+  | "identity-verification"
+  | "recommendations"
+  | "dates"
+  | "location"
+  | "report-user"
+  | "matching-audit"
+  | "profile"
   | "dashboard"
 
 function AppRouter() {
   const [screen, setScreen] = useState<Screen>("splash")
+  const [routing, setRouting] = useState(true)
+  const [dateRecommendation, setDateRecommendation] = useState<RecommendationRecord | null>(null)
+  const [selfieReturnScreen, setSelfieReturnScreen] = useState<"dashboard" | "profile">("dashboard")
+  const [questionnaireReturnScreen, setQuestionnaireReturnScreen] = useState<"dashboard" | "profile">("dashboard")
+  const [navOpen, setNavOpen] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 768,
+  )
 
   const {
-    questionnaireCurrentQuestion,
-    setQuestionnaireCurrentQuestion,
-    questionnaireShowSummary,
-    setQuestionnaireShowSummary,
-    questionnaireShowLockedModal,
-    setQuestionnaireShowLockedModal,
-    saveProgress,
-  } = useProgress()
+  authUserId,
+  isHydrated,
+  questionnaireCurrentQuestion,
+  setQuestionnaireCurrentQuestion,
+  questionnaireShowSummary,
+  setQuestionnaireShowSummary,
+  questionnaireShowLockedModal,
+  setQuestionnaireShowLockedModal,
+  saveProgress,
+} = useProgress()
 
   useEffect(() => {
     const validScreens = new Set<Screen>([
@@ -4269,15 +6590,30 @@ function AppRouter() {
       "continue-dashboard",
       "questionnaire",
       "selfie",
+      "identity-verification",
+      "recommendations",
+      "dates",
+      "location",
+      "report-user",
+      "matching-audit",
+      "profile",
       "dashboard",
     ])
 
     const hydrateAndRoute = async (userId: string) => {
+      if (!userId) {
+        setScreen("splash")
+        setRouting(false)
+        return
+      }
+
+      setRouting(true)
+      try {
       const { data: row } = await supabase
         .from(ONBOARDING_TABLE)
         .select(
-          "resume_screen, gender, date_of_birth, questionnaire_current_question, questionnaire_show_summary",
-        )
+  "resume_screen, gender, date_of_birth, questionnaire_complete, profile_photo_url, questionnaire_current_question, questionnaire_show_summary",
+)
         .eq("user_id", userId)
         .maybeSingle()
 
@@ -4289,33 +6625,82 @@ function AppRouter() {
       }
       // keep locked modal default false unless you truly persist that column
       setQuestionnaireShowLockedModal(false)
+    
+     const next = row?.resume_screen
+      if (new URLSearchParams(window.location.search).get("paystack_return") === "1") {
+        setScreen("main-payment")
+        return
+      }
+      if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("open") === "report") {
+        window.history.replaceState({}, "", window.location.pathname)
+        setScreen("report-user")
+        return
+      }
+      if (
+        row?.questionnaire_complete === true &&
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("open") === "dates"
+      ) {
+        window.history.replaceState({}, "", window.location.pathname)
+        setScreen("dates")
+        return
+      }
+      if (row?.questionnaire_complete === true && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("open") === "location") {
+        window.history.replaceState({}, "", window.location.pathname)
+        setScreen("location")
+        return
+      }
+      if (next && validScreens.has(next as Screen)) {
+        setScreen(next === "payment-success" ? "main-payment" : next as Screen)
+        return
+      }
 
-      const next = row?.resume_screen
-if (next && validScreens.has(next as Screen)) {
-  setScreen(next as Screen)
-} else if (row?.gender === "female") {
-  setScreen("payment-female")
-} else {
-  const age = row?.date_of_birth ? getAge(row.date_of_birth) : null
-  setScreen(typeof age === "number" && age >= 27 && age <= 37 ? "payment-27-37" : "payment")
+      // Returning user fallbacks (resume_screen missing/stale)
+      if (row?.questionnaire_complete === true) {
+        setScreen(row?.profile_photo_url ? "dashboard" : "selfie")
+        return
+      }
+
+      if (typeof row?.questionnaire_current_question === "number" && row.questionnaire_current_question > 0) {
+        setScreen("questionnaire")
+        return
+      }
+
+      // First-time / pre-questionnaire fallback
+      if (row?.gender === "female") {
+        setScreen("payment-female")
+      } else {
+        const age = row?.date_of_birth ? getAge(row.date_of_birth) : null
+        setScreen(typeof age === "number" && age >= 27 && age <= 37 ? "payment-27-37" : "payment")
+      }
 }
+    finally {
+      setRouting(false)
+    }
     }
 
-    ;(async () => {
-      const { data: authData } = await supabase.auth.getUser()
-      if (authData.user) {
-        await hydrateAndRoute(authData.user.id)
-      }
-    })()
+    if (!authUserId) {
+      setScreen("splash")
+      setRouting(false)
+      return
+    }
 
+    if (!isHydrated) {
+      setRouting(true)
+      return
+    }
+
+    hydrateAndRoute(authUserId)
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_IN" && session?.user) {
+        setRouting(true)
         setTimeout(() => {
           hydrateAndRoute(session.user.id)
         }, 0)
       }
       if (event === "SIGNED_OUT") {
         setScreen("splash")
+        setRouting(false)
       }
     })
 
@@ -4323,6 +6708,8 @@ if (next && validScreens.has(next as Screen)) {
       sub.subscription.unsubscribe()
     }
   }, [
+    authUserId, 
+    isHydrated,
     setQuestionnaireCurrentQuestion,
     setQuestionnaireShowSummary,
     setQuestionnaireShowLockedModal,
@@ -4335,14 +6722,14 @@ if (next && validScreens.has(next as Screen)) {
   if (!persistable.has(screen)) return
   ;(async () => {
     const { data } = await supabase.auth.getUser()
-    if (!data.user) return
+    if (!authUserId) return
     const { error } = await supabase
       .from(ONBOARDING_TABLE)
       .update({ resume_screen: screen })
-      .eq("user_id", data.user.id)
+      .eq("user_id", authUserId)
     if (error) console.error("resume_screen save failed:", error.message)
   })()
-}, [screen])
+}, [screen, authUserId])
 
   const screenRef = useRef<Screen>("splash")
 useEffect(() => { screenRef.current = screen }, [screen])
@@ -4352,7 +6739,17 @@ const handleSignOut = async () => {
   await supabase.auth.signOut()
   setScreen("splash")
 }
-
+if (routing) {
+  return (
+    <div className="flex min-h-dvh items-center justify-center" style={{ background: APP_BACKGROUND }}>
+      <div
+        className="h-12 w-12 animate-spin rounded-full border-4 border-[#d9e9e7] border-t-[#147b86]"
+        role="status"
+        aria-label="Loading"
+      />
+    </div>
+  )
+}
   if (screen === "checkfit") {
     return (
       <CheckFitScreen
@@ -4415,7 +6812,7 @@ const handleSignOut = async () => {
   if (screen === "main-payment") {
     return (
       <MainPaymentScreen
-        onBack={() => setScreen("payment-female")}
+        onBack={() => setScreen("payment")}
         onPayNow={() => setScreen("payment-success")}
         onSignOut={handleSignOut}
       />
@@ -4443,8 +6840,12 @@ const handleSignOut = async () => {
   if (screen === "questionnaire") {
     return (
       <QuestionnaireScreen
-        onLater={() => setScreen("dashboard")}
-        onComplete={() => setScreen("selfie")}
+        onLater={() => setScreen(questionnaireReturnScreen)}
+        preserveCompletionIfUnchanged={questionnaireReturnScreen === "profile"}
+        onComplete={() => {
+          setSelfieReturnScreen(questionnaireReturnScreen)
+          setScreen("selfie")
+        }}
         onSignOut={handleSignOut}
       />
     )
@@ -4453,9 +6854,133 @@ const handleSignOut = async () => {
   if (screen === "selfie") {
     return (
       <SelfieUploadScreen
-        onSubmit={() => setScreen("dashboard")}
-        onSkip={() => setScreen("dashboard")}
+        onSubmit={() => setScreen(selfieReturnScreen)}
+        onSkip={() => setScreen(selfieReturnScreen)}
         onSignOut={handleSignOut}
+      />
+    )
+  }
+
+  const openRecommendations = async () => {
+    if (!authUserId) return
+    const { data, error } = await supabase
+      .from("sandbox_identity_verifications")
+      .select("verified_at")
+      .eq("user_id", authUserId)
+      .maybeSingle()
+    if (error) {
+      console.error("Identity verification status load failed:", error)
+      window.alert("We couldn't check your identity status. Please try again.")
+      return
+    }
+    setScreen(data?.verified_at ? "recommendations" : "identity-verification")
+  }
+  const dashboardProps = {
+    navOpen,
+    onNavOpenChange: setNavOpen,
+    onOpenHome: () => setScreen("dashboard"),
+    onOpenProfile: () => setScreen("profile"),
+    onOpenQuestionnaire: () => {
+      setQuestionnaireReturnScreen(screen === "profile" ? "profile" : "dashboard")
+      setScreen("questionnaire")
+    },
+    onOpenRecommendations: openRecommendations,
+    onOpenDates: () => {
+      setDateRecommendation(null)
+      setScreen("dates")
+    },
+    onOpenLocation: () => setScreen("location"),
+    onOpenReport: () => setScreen("report-user"),
+    onOpenMatchingAudit: () => setScreen("matching-audit"),
+    onOpenSelfie: () => {
+      setSelfieReturnScreen(screen === "profile" ? "profile" : "dashboard")
+      setScreen("selfie")
+    },
+    onSignOut: handleSignOut,
+  }
+
+  if (screen === "matching-audit") {
+    return (
+      <DashboardScreen
+        {...dashboardProps}
+        activePage="Matching Audit"
+        pageContent={<MatchingAuditPage onBack={() => setScreen("dashboard")} />}
+      />
+    )
+  }
+
+  if (screen === "profile") {
+    return (
+      <DashboardScreen
+        {...dashboardProps}
+        activePage="Profile"
+        pageContent={
+          <ProfilePage
+            onPhoto={dashboardProps.onOpenSelfie}
+            onQuestionnaire={dashboardProps.onOpenQuestionnaire}
+            onRecommendations={openRecommendations}
+          />
+        }
+      />
+    )
+  }
+
+  if (screen === "identity-verification") {
+    return (
+      <>
+        <DashboardScreen {...dashboardProps} activePage="Recommendations" />
+        <IdentityVerificationOverlay
+          onCancel={() => setScreen("dashboard")}
+          onContinue={() => setScreen("recommendations")}
+        />
+      </>
+    )
+  }
+
+  if (screen === "recommendations") {
+    return (
+      <DashboardScreen
+        {...dashboardProps}
+        activePage="Recommendations"
+        pageContent={
+          <RecommendationPage
+            onBack={() => setScreen("dashboard")}
+            onBookDate={(recommendation) => {
+              setDateRecommendation(recommendation)
+              setScreen("dates")
+            }}
+          />
+        }
+      />
+    )
+  }
+
+  if (screen === "dates") {
+    return (
+      <DashboardScreen
+        {...dashboardProps}
+        activePage="Dates"
+        pageContent={
+          <DatesPage
+            recommendation={dateRecommendation}
+            onBack={() => setScreen("dashboard")}
+            onOpenRecommendations={openRecommendations}
+          />
+        }
+      />
+    )
+  }
+
+  if (screen === "location") {
+    return <DashboardScreen {...dashboardProps} activePage="Location" pageContent={<LocationPage onBack={() => setScreen("dashboard")} />} />
+  }
+
+  if (screen === "report-user") {
+    return (
+      <DashboardScreen
+        {...dashboardProps}
+        activePage="Report User"
+        pageContent={<ReportUserPage onBack={() => setScreen("dashboard")} />}
       />
     )
   }
@@ -4463,8 +6988,7 @@ const handleSignOut = async () => {
   if (screen === "dashboard") {
     return (
       <DashboardScreen
-        onOpenQuestionnaire={() => setScreen("questionnaire")}
-        onSignOut={handleSignOut}
+        {...dashboardProps}
       />
     )
   }
@@ -4472,7 +6996,7 @@ const handleSignOut = async () => {
   if (screen === "signup") {
     return (
       <SignUpScreen
-        onShowOverlay={(destination) => setScreen(destination)}
+        onSignedIn={() => setRouting(true)}
         onSignIn={() => setScreen("signin")}
       />
     )
@@ -4482,7 +7006,8 @@ const handleSignOut = async () => {
     return (
       <LoginScreen
         onBack={() => setScreen("splash")}
-        onProceedToOverlay={(destination) => setScreen(destination as Screen)}
+        onSignedIn={() => setRouting(true)}
+        onProceedToOverlay={(d) => setScreen(d as Screen)}
       />
     )
   }
