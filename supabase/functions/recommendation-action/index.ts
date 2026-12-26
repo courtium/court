@@ -157,6 +157,40 @@ Deno.serve(async (request) => {
 
   if (dateActions.includes(action)) {
     const rpcAction = action.replace("date_", "")
+    // Ensure times are properly formatted strings if provided
+    const times = Array.isArray(body.times) ? body.times : null
+    
+    // Debug: Log venue details and user state
+    let debugVenue = null
+    let debugUser = null
+    
+    if (body.venueId) {
+      const { data: venueData } = await admin
+        .from("date_venues")
+        .select("id, name, state, active, branch_code")
+        .eq("id", body.venueId)
+      debugVenue = venueData?.[0] || null
+      console.log("Venue being used:", debugVenue)
+    }
+    
+    // Log user's profile state
+    const { data: userData } = await admin
+      .from("onboarding_profiles")
+      .select("id, first_name, location_state, gender")
+      .eq("user_id", actorId)
+    debugUser = userData?.[0] || null
+    console.log("Actor profile:", debugUser)
+    
+    console.log("Date action request:", { 
+      action: rpcAction, 
+      times, 
+      timesLength: times ? times.length : null,
+      timesTypes: times ? times.map((t: unknown) => typeof t) : null,
+      dates: body.dates, 
+      candidateUserId: body.candidateUserId,
+      venueId: body.venueId 
+    })
+    
     const { data, error } = await admin.rpc("process_date_action_with_times", {
       p_action: rpcAction,
       p_actor_user_id: actorId,
@@ -165,12 +199,41 @@ Deno.serve(async (request) => {
       p_dates: Array.isArray(body.dates) ? body.dates : null,
       p_venue_id: isUuid(body.venueId) ? body.venueId : null,
       p_chosen_date: typeof body.chosenDate === "string" ? body.chosenDate : null,
-      p_times: Array.isArray(body.times) ? body.times : null,
+      p_times: times,
     })
-    if (error) return json({ error: error.message }, 400)
+    console.log("Process date action response:", { data, error })
+    if (error) {
+      console.error("Process date action error:", { 
+        message: error.message,
+        code: error.code,
+        details: error.details,
+        hint: error.hint
+      })
+      
+      // Provide more helpful error message for venue issues
+      if (error.message.includes("Choose a venue in your state")) {
+        const debugInfo = {
+          error: error.message,
+          selectedVenueName: debugVenue?.name,
+          selectedVenueState: debugVenue?.state,
+          selectedVenueActive: debugVenue?.active,
+          userLocationState: debugUser?.location_state,
+          userFirstName: debugUser?.first_name,
+          venueIdRequested: body.venueId,
+          venueBranchCode: debugVenue?.branch_code
+        }
+        console.error("Venue mismatch details:", debugInfo)
+        return json({ error: `${error.message} (Venue: ${debugVenue?.name || 'not found'}, Your state: ${debugUser?.location_state || 'not set'})` })
+      }
+      
+      return json({ error: `${error.message} (Code: ${error.code})` })
+    }
 
     const r = Array.isArray(data) ? data[0] : data
-    if (!r) return json({ error: "Date booking could not be processed" }, 400)
+    if (!r) {
+      console.error("No data returned from process_date_action_with_times")
+      return json({ error: "Date booking could not be processed" })
+    }
 
     try {
       if (r.event === "created") {

@@ -5,6 +5,7 @@ declare
   u uuid := gen_random_uuid();
   first_reference uuid := gen_random_uuid();
   second_reference uuid := gen_random_uuid();
+  diaspora_reference uuid := gen_random_uuid();
   paid_time timestamptz := '2026-12-01 10:00:00+00';
 begin
   if has_table_privilege('authenticated', 'public.paystack_test_payments', 'select')
@@ -33,6 +34,14 @@ begin
     values (second_reference, u, 'Premium Plan', 500000, 'member@example.test', 'failed');
   if public.confirm_paystack_test_payment(second_reference, paid_time) then
     raise exception 'Failed payment was confirmed';
+  end if;
+  insert into public.paystack_test_payments(reference, user_id, plan_name, amount_kobo, billing_email)
+    values (diaspora_reference, u, 'Diaspora Plan', 3000000, 'member@example.test');
+  if not exists (
+    select 1 from public.paystack_test_payments
+    where reference = diaspora_reference and plan_name = 'Diaspora Plan' and amount_kobo = 3000000
+  ) then
+    raise exception 'Diaspora payment was not stored';
   end if;
 end;
 $$;

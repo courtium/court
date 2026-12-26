@@ -11,7 +11,10 @@
   </head>
   <body>
     <!-- figma:body-start -->
-    <div id="root"></div>
+    <div id="root">
+      <style>@keyframes cs{to{transform:rotate(360deg)}}</style>
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#E8F4F3 0%,#D9E9E7 50%,#CDE4E2 100%)" role="status" aria-label="Loading"><img src="/src/assets/Courtium-logo.png" alt="" width="56" height="56" style="animation:cs 1s linear infinite" /></div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
     <!-- figma:body-end -->
   </body>

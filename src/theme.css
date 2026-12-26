@@ -1,0 +1,110 @@
+:root {
+  --app-heading: #1a3c40;
+  --app-muted: #4a6b6f;
+  --app-background: radial-gradient(ellipse at 24% 12%, rgba(45,125,122,.18), transparent 45%), radial-gradient(ellipse at 76% 88%, rgba(45,125,122,.12), transparent 40%), linear-gradient(135deg, #e8f4f3 0%, #d9e9e7 50%, #cde4e2 100%);
+  --app-success-background: radial-gradient(ellipse at 100% 0%, rgba(45,125,122,.16), transparent 42%), radial-gradient(ellipse at 0% 100%, rgba(237,232,223,.72), transparent 46%), linear-gradient(145deg, #fff 0%, #f1faf8 58%, #e4f2ef 100%);
+  --app-notice-background: radial-gradient(ellipse at 100% 0%, rgba(184,134,11,.12), transparent 42%), radial-gradient(ellipse at 0% 100%, rgba(45,125,122,.12), transparent 46%), linear-gradient(145deg, #fff 0%, #fbf8ef 58%, #eef6f4 100%);
+}
+
+.theme-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 5px 10px;
+  background: transparent;
+  color: #176e69;
+  font: 600 12px/1 'DM Sans', sans-serif;
+}
+.theme-toggle:hover { opacity: .8; }
+.theme-toggle:focus-visible { outline: 3px solid #d5b967; outline-offset: 3px; }
+.landing-header .theme-toggle, .payment-theme .theme-toggle { color: #e2eeea; }
+
+html[data-theme="dark"] {
+  --app-heading: #e2eeea;
+  --app-muted: #b7cfca;
+  --app-background: radial-gradient(ellipse at 24% 12%, #19443b, transparent 48%), linear-gradient(135deg, #0b1514, #102621);
+  --app-success-background: linear-gradient(145deg, #1a3731, #10231f);
+  --app-notice-background: linear-gradient(145deg, #302d1f, #152a25);
+}
+html[data-theme="dark"] body, html[data-theme="dark"] #root { background: #0b1514; color: #e2eeea; }
+html[data-theme="dark"] .theme-toggle { color: #95d8cf; }
+html[data-theme="dark"] .landing-header .theme-toggle { color: #e2eeea; }
+
+/* Existing screens use fixed Tailwind colors; map their light surfaces to the dark palette. */
+html[data-theme="dark"] :where(
+  [class~="bg-white"], [class~="bg-white/95"], [class~="bg-white/85"], [class~="bg-white/80"],
+  [class~="bg-white/75"], [class~="bg-white/70"], [class~="bg-white/65"],
+  [class~="bg-[#fbfcfa]"], [class~="bg-[#f1f8f6]"], [class~="bg-[#f2f8f6]"],
+  [class~="bg-[#F7FBF9]"], [class~="bg-[#eefafa]"], [class~="bg-[#e8f3f4]"],
+  [class~="bg-[#f7fafa]"], [class~="bg-[#edf5f6]"], [class~="bg-[#e8f3f5]"],
+  [class~="bg-[#f1f6f7]"], [class~="bg-[#f0fbfa]"], [class~="bg-[#e8f8f6]"],
+  [class~="bg-[#fbf2df]"], [class~="bg-[#e6f5f1]"], [class~="bg-[#fff7e7]"],
+  [class~="bg-[#f7fbfa]"], [class~="bg-[#fff0cd]"], [class~="bg-[#dff2ef]"],
+  [class~="bg-[#fbfdfc]"], [class~="bg-[#d2ebe6]"], [class~="bg-[#f9efdc]"],
+  [class~="bg-[#f4fbfa]"], [class~="bg-[#e6f3f0]"], [class~="bg-[#edf8f5]"],
+  [class~="bg-[#f2f7f5]"], [class~="bg-[#f7f4ec]"], [class~="bg-[#f1f7f5]"],
+  [class~="bg-[#f8fbfa]"], [class~="bg-[#f8fcfb]"], [class~="bg-[#dff2e9]"],
+  [class~="bg-[#f3f6f3]"], [class~="bg-[#fbf8f0]"], [class~="bg-[#f8fbfb]"],
+  [class~="bg-[#f5f8f8]"], [class~="bg-[#e8f4f3]"], [class~="bg-[#fff8ed]"],
+  [class~="bg-[#fdf1f1]"], [class~="bg-[#f2fafa]"], [class~="bg-[#E8F4F3]/95"]
+) { background-color: #172e2a; }
+
+html[data-theme="dark"] :where(
+  [class~="text-[#183d4d]"], [class~="text-[#1c4050]"], [class~="text-[#103e50]"],
+  [class~="text-[#21495a]"], [class~="text-[#315b68]"], [class~="text-[#315b58]"],
+  [class~="text-[#235761]"], [class~="text-[#514a38]"], [class~="text-[#4A6B6F]"],
+  [class~="text-[#678187]"], [class~="text-[#7892a0]"], [class~="text-[#708a99]"],
+  [class~="text-[#56727c]"], [class~="text-[#746e5f]"], [class~="text-[#806d4a]"],
+  [class~="text-[#887f6d]"], [class~="text-[#826333]"], [class~="text-[#887a5b]"]
+) { color: #c9ddd9; }
+html[data-theme="dark"] :where(
+  [class~="text-[#147b86]"], [class~="text-[#167b83]"], [class~="text-[#16838a]"],
+  [class~="text-[#2D7D7A]"], [class~="text-[#106b73]"], [class~="text-[#2d8e88]"],
+  [class~="text-[#3d7571]"], [class~="text-[#458681]"], [class~="text-[#557873]"]
+) { color: #83d2c8; }
+html[data-theme="dark"] :where([class~="text-red-700"], [class~="text-[#b42318]"], [class~="text-[#b34d4d]"]) { color: #ffaaa2; }
+html[data-theme="dark"] :where([class~="bg-red-50"]) { background-color: #422321; }
+html[data-theme="dark"] :where(
+  [class~="border-[#d9e3e7]"], [class~="border-[#d7e1e4]"], [class~="border-[#d7e5e3]"],
+  [class~="border-[#c8d8da]"], [class~="border-[#edf3f1]"], [class~="border-[#d6e4e3]"],
+  [class~="border-[#e5eeec]"], [class~="border-[#e0e8e6]"], [class~="border-white/80"]
+) { border-color: #36534d; }
+
+html[data-theme="dark"] .signup-card { background: linear-gradient(145deg, #1b3932, #10231f) !important; }
+html[data-theme="dark"] .app-shell [class~="bg-white/40"] { opacity: .08; }
+html[data-theme="dark"] :where(.app-shell header, .dashboard-header, .payment-theme header) img { filter: brightness(0) invert(1); }
+html[data-theme="dark"] .app-shell :where(input, select, textarea) {
+  background-color: #142a26 !important;
+  color: #e2eeea !important;
+}
+html[data-theme="dark"] :where(input, select, textarea)::placeholder { color: #a4bbb6; }
+
+html[data-theme="dark"] .landing { background: #0d1d1a; color: #d8e9e5; }
+html[data-theme="dark"] .landing-pillars, html[data-theme="dark"] .landing-features { background: #152b26; border-color: #38524c; }
+html[data-theme="dark"] .landing-step-icon { background: #203b35; }
+html[data-theme="dark"] .landing-step-number { background: #4a4230; color: #f2dfb6; }
+html[data-theme="dark"] .landing :is(.landing-step p, .landing-feature-grid p, .landing-sample-label, .landing-testimonial-grid blockquote small) { color: #b7ccc7; }
+html[data-theme="dark"] .landing :is(.landing-section-intro > p, .landing-feature-grid article + article, .landing-testimonial-grid blockquote) { border-color: #45635c; }
+
+/* The payment design is dark by default; give it a matching light palette when selected. */
+html[data-theme="light"] .payment-theme { background: #f6faf9; color: #143b35; }
+html[data-theme="light"] .payment-theme :where([class~="bg-[#081512]"]) { background-color: #e6f3f0; }
+html[data-theme="light"] .payment-theme :where([class~="bg-[#102722]"], [class~="bg-[#0f211e]"], [class~="bg-[#10231f]"], [class~="bg-[#091814]"]) { background-color: #fff; }
+html[data-theme="light"] .payment-theme :where([class~="bg-[#203c36]"]) { background-color: #c9ded8; }
+html[data-theme="light"] .payment-theme :where([class~="text-[#e2eeea]"], [class~="text-[#d3e2dd]"], [class~="text-[#c2d3ce]"], [class~="text-[#c2e9e3]"], [class~="text-[#ddf3ef]"]) { color: #143b35; }
+html[data-theme="light"] .payment-theme :where([class~="text-[#9bb5ad]"], [class~="text-[#91aaa2]"], [class~="text-[#aec1bb]"], [class~="text-[#a9c0b9]"], [class~="text-[#77978f]"]) { color: #496c64; }
+html[data-theme="light"] .payment-theme :where([class~="text-[#70cfc3]"]) { color: #0e6f66; }
+html[data-theme="light"] .payment-theme :where([class~="text-[#ffaaa2]"]) { color: #b42318; }
+html[data-theme="light"] .payment-theme :where([class~="border-[#1b3b34]"], [class~="border-[#183a34]"], [class~="border-[#17332e]"]) { border-color: #c7dcd6; }
+html[data-theme="light"] .payment-theme .theme-toggle { color: #176e69; }
+
+@media (max-width: 420px) {
+  .theme-toggle { min-width: 36px; padding-inline: 8px; }
+  .theme-toggle span:last-child { display: none; }
+  .landing-nav-actions { gap: 9px; }
+}

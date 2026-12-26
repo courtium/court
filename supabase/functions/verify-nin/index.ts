@@ -63,6 +63,25 @@ Deno.serve(async (request) => {
     return json({ error: "Identity verification is temporarily unavailable." }, 500)
   }
   if (action !== "verify") return json({ error: "Invalid request" }, 400)
+  const consent = typeof body === "object" && body !== null && "consent" in body ? body.consent : null
+  const consentConfirmed =
+    typeof consent === "object" && consent !== null &&
+    "confirmed" in consent && consent.confirmed === true &&
+    "documentVersion" in consent && consent.documentVersion === "2026-12-12.1" &&
+    "noticeVersion" in consent && consent.noticeVersion === "2026-12-12.1"
+  if (!consentConfirmed) return json({ error: "Consent is required before identity verification." }, 400)
+  const { error: consentError } = await admin.rpc("record_consent", {
+    p_user_id: userId,
+    p_consent_type: "nin_verification",
+    p_document_version: "2026-12-12.1",
+    p_notice_version: "2026-12-12.1",
+    p_source: "recommendation_verification",
+    p_metadata: { age_confirmed: true },
+  })
+  if (consentError) {
+    console.error("Could not record NIN verification consent")
+    return json({ error: "We could not record your consent. Please try again." }, 500)
+  }
   const nin = typeof body === "object" && body !== null && "nin" in body ? body.nin : null
   if (typeof nin !== "string" || !isValidNin(nin)) {
     return json({ verified: false, error: "Enter an 11-digit NIN." })
@@ -86,10 +105,11 @@ Deno.serve(async (request) => {
     return json({ verified: false, error: "Complete your registered name, gender and date of birth before verifying." })
   }
 
+  const testBypass = Deno.env.get("NIN_TEST_BYPASS") === "true"
   const appId = Deno.env.get("DOJAH_APP_ID")
   const secretKey = Deno.env.get("DOJAH_SECRET_KEY")
   const hashKey = Deno.env.get("NIN_HASH_SECRET")
-  if (!appId || !secretKey || !hashKey) {
+  if (!testBypass && (!appId || !secretKey || !hashKey)) {
     console.error("Dojah sandbox credentials or NIN hash key are not configured")
     return json({ error: "Identity verification is temporarily unavailable." }, 503)
   }
@@ -100,6 +120,23 @@ Deno.serve(async (request) => {
   }
   if (!allowed) return json({ verified: false, error: "Too many attempts. Please try again in 15 minutes." })
 
+  if (testBypass) {
+    if (!isAdultIdentity(profile)) {
+      return json({ verified: false, error: "You must be at least 18 years old to verify your identity." })
+    }
+    const { error } = await admin.from("sandbox_identity_verifications")
+      .upsert({ user_id: userId, test_bypass: true }, { onConflict: "user_id", ignoreDuplicates: true })
+    if (error) {
+      console.error("Could not save test bypass verification")
+      return json({ error: "Identity verification is temporarily unavailable." }, 500)
+    }
+    return json({ outcome: "verified", verified: true })
+  }
+
+  if (!appId || !secretKey || !hashKey) {
+    console.error("Dojah sandbox credentials or NIN hash key are not configured")
+    return json({ error: "Identity verification is temporarily unavailable." }, 503)
+  }
   let ninHash: string
   try {
     ninHash = await hashNin(nin, hashKey)

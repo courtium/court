@@ -11,6 +11,10 @@ import stateIcon from "./assets/State_Icon.svg"
 import nigeriaLocations from "./data/nigeria-locations.json"
 import { supabase } from "./lib/supabaseClient"
 import { recoverStaleSession } from "./lib/recoverStaleSession" // adjust path
+import { normalizeResumeScreen } from "./lib/resumeScreen"
+import { getDateActionError } from "./lib/dateActionError"
+import { QuestionnairePage, type QuestionnaireQuestion, type QuestionnaireSection } from "./QuestionnairePage"
+import { ThemeToggle } from "./Theme"
 
 // ── Shared tokens ─────────────────────────────────────────────────────────
 
@@ -19,19 +23,21 @@ const T = {
   tealDark: "#1F5F5C",
   cream: "#EDE8DF",
   backdrop: "#6B8A92",
-  headingDark: "#1A3C40",
-  bodyMuted: "#4A6B6F",
+  headingDark: "var(--app-heading)",
+  bodyMuted: "var(--app-muted)",
   border: "#C8D8DA",
   shieldBg: "#FFF8E1",
   shieldStroke: "#B8860B",
 }
 
-const APP_BACKGROUND =
-  "radial-gradient(ellipse at 24% 12%, rgba(45,125,122,0.18), transparent 45%), radial-gradient(ellipse at 76% 88%, rgba(45,125,122,0.12), transparent 40%), linear-gradient(135deg, #E8F4F3 0%, #D9E9E7 50%, #CDE4E2 100%)"
-const SUCCESS_DIALOG_BACKGROUND =
-  "radial-gradient(ellipse at 100% 0%, rgba(45,125,122,0.16), transparent 42%), radial-gradient(ellipse at 0% 100%, rgba(237,232,223,0.72), transparent 46%), linear-gradient(145deg, #FFFFFF 0%, #F1FAF8 58%, #E4F2EF 100%)"
-const NOTICE_DIALOG_BACKGROUND =
-  "radial-gradient(ellipse at 100% 0%, rgba(184,134,11,0.12), transparent 42%), radial-gradient(ellipse at 0% 100%, rgba(45,125,122,0.12), transparent 46%), linear-gradient(145deg, #FFFFFF 0%, #FBF8EF 58%, #EEF6F4 100%)"
+const TERMS_PRIVACY_DOCUMENT_VERSION = "2026-12-12.1"
+const TERMS_PRIVACY_NOTICE_VERSION = "2026-12-12.1"
+const NIN_CONSENT_DOCUMENT_VERSION = "2026-12-12.1"
+const NIN_CONSENT_NOTICE_VERSION = "2026-12-12.1"
+
+const APP_BACKGROUND = "var(--app-background)"
+const SUCCESS_DIALOG_BACKGROUND = "var(--app-success-background)"
+const NOTICE_DIALOG_BACKGROUND = "var(--app-notice-background)"
 
 // ── Shared types ──────────────────────────────────────────────────────────
 
@@ -77,7 +83,7 @@ type ProgressContextValue = ProgressState & {
   setGender: (gender: string) => void
   setDateOfBirth: (dob: string) => void
   setAge: (age: number | null) => void
-  saveProgress: (options?: { resumeScreen?: string }) => Promise<void>
+  saveProgress: (options?: { resumeScreen?: string; requireSuccess?: boolean }) => Promise<void>
   setSelectedPlan: (plan: ProgressState["selectedPlan"]) => void
   setQuestionnaireLocation: (location: ProgressState["questionnaireLocation"]) => void
   setQuestionnaireOrigin: (location: ProgressState["questionnaireOrigin"]) => void
@@ -351,17 +357,24 @@ const setters = useMemo(() => {
     setQuestionnaireShowLockedModal: (v) => patch({ questionnaireShowLockedModal: v }),
   }
 }, [])
- const saveProgress = async (options?: { resumeScreen?: string }) => {
-  if (!authUserId) return
+ const saveProgress = async (options?: { resumeScreen?: string; requireSuccess?: boolean }) => {
+  if (!authUserId) {
+    if (options?.requireSuccess) throw new Error("Cannot save progress without a signed-in user")
+    return
+  }
   if (!hydratedRef.current) {
     console.warn("saveProgress skipped: profile not hydrated yet")
+    if (options?.requireSuccess) throw new Error("Cannot save progress before the profile is loaded")
     return
   }
   const { error } = await supabase
     .from(ONBOARDING_TABLE)
     .update(progressToRow(progressRef.current, options?.resumeScreen))
     .eq("user_id", authUserId)
-  if (error) console.error("saveProgress failed:", error)
+  if (error) {
+    console.error("saveProgress failed:", error)
+    if (options?.requireSuccess) throw error
+  }
 }
 
 const value: ProgressContextValue = {
@@ -455,10 +468,18 @@ function ShieldCheckIcon({ color = T.shieldStroke }: { color?: string }) {
 
 // ── Layout shell shared by onboarding forms ───────────────────────────────
 
-function AppShell({ children }: { children: React.ReactNode }) {
+const GO_HOME_EVENT = "courtium:go-home"
+
+function AppShell({ children, homeLink = true }: { children: React.ReactNode; homeLink?: boolean }) {
+  const logo = (
+    <>
+      <LogoIcon className="h-8 w-8 sm:h-9 sm:w-9" />
+      <LogoLabel className="h-auto w-[104px] sm:w-32" />
+    </>
+  )
   return (
     <div
-      className="relative isolate flex min-h-dvh flex-col"
+      className="app-shell relative isolate flex min-h-dvh flex-col"
       style={{ background: APP_BACKGROUND }}
     >
       <div
@@ -469,10 +490,19 @@ function AppShell({ children }: { children: React.ReactNode }) {
         <div className="absolute -bottom-32 -left-28 h-[32rem] w-[32rem] rounded-full bg-[#2D7D7A]/8 blur-3xl" />
       </div>
       <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-[#2D7D7A]/10 bg-[#E8F4F3]/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] shadow-sm backdrop-blur-md sm:px-6 sm:py-4">
-        <div className="flex items-center gap-3" style={{ color: "white" }}>
-          <LogoIcon className="h-8 w-8 sm:h-9 sm:w-9" />
-          <LogoLabel className="h-auto w-[104px] sm:w-32" />
-        </div>
+        {homeLink ? (
+          <button
+            type="button"
+            aria-label="Courtium home"
+            onClick={() => window.dispatchEvent(new Event(GO_HOME_EVENT))}
+            className="flex items-center gap-3"
+          >
+            {logo}
+          </button>
+        ) : (
+          <div className="flex items-center gap-3">{logo}</div>
+        )}
+        <ThemeToggle />
       </header>
       <div className="flex-1 flex items-center justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 sm:px-4 sm:py-8">
         {children}
@@ -540,12 +570,237 @@ function HomeIcon({ name }: { name: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
+const TERMS_SECTIONS = [
+  { title: "1. Eligibility & 25+ Age Restriction", paragraphs: [
+    "You must be at least 25 years old to create an account, access, or use Courtium. By registering, you represent and warrant that you are 25 years of age or older and have the legal capacity to enter into a binding agreement.",
+    "Persons under the age of 25 are strictly prohibited from using this platform. We reserve the right to immediately terminate any account and permanently ban any user suspected of misrepresenting their age or registering while underage.",
+    "You may maintain only one active account on Courtium. Creating multiple or duplicate accounts, or registering again after being banned, is strictly prohibited.",
+  ] },
+  { title: "2. Mandatory Identity Verification (NIN)", paragraphs: [
+    "To promote community safety and reduce fraudulent profiles, users must complete identity verification using a valid National Identification Number (NIN) before accessing matching features.",
+    "You agree to provide accurate, truthful, and up-to-date personal details (including your legal name, gender, and date of birth) that match your official government records. Submitting another person's NIN or falsified identity details is a material breach of these Terms and will result in an immediate permanent ban.",
+    "We reserve the right to suspend or restrict access to any account if identity verification fails, cannot be confirmed, or is later found to be compromised.",
+  ] },
+  { title: "3. Acceptable Use & Community Conduct", paragraphs: [
+    "You agree to use Courtium solely for lawful, personal matchmaking purposes. You strictly agree not to:",
+    "Create a fake profile, use photos that do not belong to you, or misrepresent your identity, marital status, or intentions.",
+    "Engage in harassment, bullying, hate speech, threats, stalking, or sexually explicit unsolicited messaging toward another member.",
+    "Use the platform to request financial assistance, promote investment or cryptocurrency schemes, advertise commercial products/services, or engage in romance scams.",
+    "Screenshot, record, publish, or distribute another user's private photos, personal contact details, or conversations without their explicit consent.",
+    "Use bots, scrapers, or automated scripts to access the platform or harvest user data.",
+  ] },
+  { title: "4. User Safety & Offline Interactions", paragraphs: [
+    "While Courtium verifies basic identity details (Name, Gender, and Date of Birth) through licensed NIMC verification partners, we do not conduct criminal background checks on users.",
+    "You are solely responsible for your interactions with other members, both on and off the platform. Always exercise caution, protect your financial and personal information, and meet in public places when meeting someone in person for the first time.",
+  ] },
+  { title: "5. Account Suspension & Termination", paragraphs: [
+    "We reserve the right to investigate reported violations and suspend, restrict, or permanently terminate your account at our sole discretion, without prior notice or refund, if you violate these Terms or pose a safety risk to other members.",
+  ] },
+]
+
+const PRIVACY_SECTIONS = [
+  { title: "Identity Verification & National Identification Number (NIN) Processing", paragraphs: [
+    "To maintain a safe, authentic matchmaking community and enforce our strict 25+ age requirement, we verify the identity of users prior to enabling matching features. We collect your National Identification Number (NIN) solely to confirm your legal name, gender, and date of birth.",
+    "We process your identity verification data strictly on the basis of your explicit, informed consent provided during registration, in compliance with the Nigeria Data Protection Act (NDPA) 2023 and National Identity Management Commission (NIMC) guidelines.",
+    "Identity lookups are securely transmitted via encrypted connections to our licensed identity verification partner (Dojah), which cross-checks your details against official NIMC records. We do not sell, rent, or publicly display your NIN on your profile.",
+    "We do not store your raw 11-digit NIN in plain text after verification is complete. Once verified, we retain only your verification status (Verified), your confirmed age eligibility, and a one-way cryptographic hash used strictly to prevent duplicate or fraudulent accounts.",
+    "Under the NDPA, you have the right to request access to, correction of, or deletion of your personal data, or to withdraw consent by closing your account. To exercise these rights, contact our Data Protection Officer at privacy@Courtium.app.",
+  ] },
+]
+
+const REFUND_SECTIONS = [
+  { title: "Subscription & Payment Refund Policy", paragraphs: [
+    "Courtium provides digital matchmaking subscriptions. Because digital features are activated immediately upon payment confirmation, subscription fees are generally non-refundable once a billing cycle begins.",
+    "You may cancel your subscription at any time through your account settings. Cancellation stops future recurring charges, and you will continue to have full access to your paid features until the end of your current billing period.",
+    "If you are debited for a transaction that fails to activate your subscription due to a network or payment gateway error, please contact support@Courtium.app with your transaction reference within 7 days. Verified duplicate or failed charges will be refunded to your original payment method within 5 to 10 business days.",
+    "Accounts suspended or banned for violating our Terms & Conditions (including providing false identity details, underage registration, or harassment) are not eligible for refunds.",
+  ] },
+]
+
+function LegalDocumentOverlay({
+  document,
+  onClose,
+}: {
+  document: "terms" | "privacy" | "refund"
+  onClose: () => void
+}) {
+  const isTerms = document === "terms"
+  const isPrivacy = document === "privacy"
+  const title = isTerms ? "Terms & Conditions" : isPrivacy ? "Privacy Policy" : "Refund & Cancellation Policy"
+  const sections = isTerms ? TERMS_SECTIONS : isPrivacy ? PRIVACY_SECTIONS : REFUND_SECTIONS
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center overflow-y-auto bg-[#173744]/55 px-3 py-4 sm:px-6">
+      <section role="dialog" aria-modal="true" aria-labelledby="legal-document-title" className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-[760px] overflow-y-auto rounded-[22px] bg-white shadow-[0_24px_70px_rgba(20,70,74,0.28)]">
+        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-[#d7e1e4] bg-white px-5 py-5 sm:px-8">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#147b86]">Courtium</p>
+            <h1 id="legal-document-title" className="mt-1 text-2xl font-bold text-[#183d4d]">{title}</h1>
+          </div>
+          <button type="button" onClick={onClose} autoFocus aria-label={`Close ${title}`} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#d7e1e4] text-xl text-[#147b86]">×</button>
+        </header>
+        {isTerms && <p className="px-5 pt-5 text-sm font-bold text-[#183d4d] sm:px-8">Please read carefully</p>}
+        <div className="space-y-5 px-5 py-5 sm:px-8 sm:py-7">
+          {sections.map((section) => (
+            <section key={section.title}>
+              <h2 className="text-base font-bold text-[#183d4d]">{section.title}</h2>
+              <div className="mt-2 space-y-2">
+                {section.paragraphs.map((paragraph) => <p key={paragraph} className="text-sm leading-6 text-[#4A6B6F]">{paragraph}</p>)}
+              </div>
+            </section>
+          ))}
+        </div>
+        <div className="sticky bottom-0 border-t border-[#d7e1e4] bg-white px-5 py-4 text-right sm:px-8">
+          <button type="button" onClick={onClose} className="h-11 rounded-xl bg-[#147b86] px-7 text-sm font-bold text-white hover:bg-[#106b73]">Close</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function TermsConsentOverlay({
+  onCancel,
+  onConsent,
+  onOpenTerms,
+  onOpenPrivacy,
+}: {
+  onCancel: () => void
+  onConsent: () => void
+  onOpenTerms: () => void
+  onOpenPrivacy: () => void
+}) {
+  const [step, setStep] = useState<"terms" | "privacy">("terms")
+  const [confirmed, setConfirmed] = useState(false)
+  const [reachedEnd, setReachedEnd] = useState({ terms: false, privacy: false })
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const isTerms = step === "terms"
+  const sections = isTerms ? TERMS_SECTIONS : PRIVACY_SECTIONS
+
+  useEffect(() => {
+    const content = contentRef.current
+    if (!content) return
+
+    content.scrollTop = 0
+    const updateReachedEnd = () => {
+      if (content.scrollHeight <= content.clientHeight + 1) {
+        setReachedEnd((current) => ({ ...current, [step]: true }))
+      }
+    }
+    updateReachedEnd()
+    window.addEventListener("resize", updateReachedEnd)
+    return () => window.removeEventListener("resize", updateReachedEnd)
+  }, [step])
+
+  const canContinue = reachedEnd[step] && (isTerms || confirmed)
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto bg-[#173744]/55 px-3 py-4 sm:px-6">
+      <section role="dialog" aria-modal="true" aria-labelledby="terms-consent-title" className="my-auto flex max-h-[calc(100dvh-2rem)] w-full max-w-[556px] flex-col overflow-hidden rounded-[22px] bg-[#fbfcfa] shadow-[0_24px_70px_rgba(20,70,74,0.28)]">
+        <header className="shrink-0 border-b border-[#e5eeec] bg-[#f1f8f6] px-5 pb-4 pt-4 sm:px-8">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="flex h-10 items-center gap-1">
+                <LogoIcon className="h-10 w-7 object-contain" />
+                <LogoLabel className="h-auto w-[104px]" />
+              </div>
+              <h1 id="terms-consent-title" className="mt-1 text-[21px] font-bold leading-tight tracking-[-0.03em] text-[#183d4d]">Before we begin</h1>
+              <p className="mt-1 text-xs text-[#7892a0]">Review our Terms and Privacy Policy before continuing.</p>
+            </div>
+            <button type="button" onClick={onCancel} aria-label="Close terms and privacy" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#c8d8da] text-xl leading-none text-[#147b86] hover:bg-white">×</button>
+          </div>
+        </header>
+
+        <div
+          ref={contentRef}
+          onScroll={(event) => {
+            const content = event.currentTarget
+            if (content.scrollHeight - content.scrollTop <= content.clientHeight + 2) {
+              setReachedEnd((current) => ({ ...current, [step]: true }))
+            }
+          }}
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-5"
+        >
+          <div className="rounded-[12px] border border-[#e0e8e6] bg-white px-5 py-6 sm:px-6">
+            <p className="text-[9px] font-bold uppercase tracking-[0.08em] text-[#147b86]">
+              STEP {isTerms ? "1 OF 2 • TERMS & CONDITIONS" : "2 OF 2 • PRIVACY POLICY"}
+            </p>
+            <h2 className="mt-2 text-base font-bold text-[#183d4d]">{isTerms ? "Terms & Conditions" : "Privacy Policy"}</h2>
+            <p className="mt-1 text-xs text-[#7892a0]">{isTerms ? "Please read carefully" : "How we use and protect your information"}</p>
+            <div className="mt-4 space-y-5">
+              {sections.map((section) => (
+                <section key={section.title}>
+                  <h3 className="text-[13px] font-bold text-[#183d4d]">{section.title}</h3>
+                  <div className="mt-1.5 space-y-1.5">
+                    {section.paragraphs.map((paragraph) => (
+                      <p key={paragraph} className="text-xs leading-[1.55] text-[#4A6B6F]">{paragraph}</p>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+            {!isTerms && (
+              <>
+                <div className="my-5 border-t border-[#e1e9e7]" />
+                <p className="text-[13px] font-bold text-[#183d4d]">End of Terms &amp; Privacy Policy</p>
+                <p className="mt-1 text-xs text-[#7892a0]">You have reached the end of both documents.</p>
+                <div className="mt-5 rounded-[11px] border border-[#cfe2df] bg-[#f2f8f6] p-4">
+                  <div className="flex items-start gap-3">
+                    <input
+                      id="terms-privacy-confirmation"
+                      type="checkbox"
+                      checked={confirmed}
+                      onChange={(event) => setConfirmed(event.target.checked)}
+                      className="mt-0.5 h-5 w-5 shrink-0 accent-[#147b86]"
+                    />
+                    <label htmlFor="terms-privacy-confirmation" className="text-xs font-bold leading-[1.6] text-[#183d4d]">
+                      I confirm that I am at least 25 years old and agree to the Terms &amp; Conditions and Privacy Policy.
+                    </label>
+                  </div>
+                  <p className="ml-8 mt-3 text-[11px] text-[#7892a0]">Check this box to enable Agree &amp; Continue.</p>
+                  <div className="ml-8 mt-2 flex gap-4 text-[11px]">
+                    <button type="button" onClick={onOpenTerms} className="font-bold text-[#147b86] underline">Terms &amp; Conditions</button>
+                    <button type="button" onClick={onOpenPrivacy} className="font-bold text-[#147b86] underline">Privacy Policy</button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        <footer className="flex shrink-0 flex-col gap-3 border-t border-[#e5eeec] px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+          <p aria-live="polite" className="text-[11px] font-bold text-[#147b86]">
+            {reachedEnd[step] ? "Reached the end • Consent available above" : "↓ Scroll to read the full terms and privacy policy"}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={onCancel} className="h-10 min-w-[86px] rounded-lg border border-[#c8d8da] bg-white px-4 text-xs font-bold text-[#183d4d]">Cancel</button>
+            <button
+              type="button"
+              disabled={!canContinue}
+              onClick={() => {
+                if (isTerms) setStep("privacy")
+                else onConsent()
+              }}
+              className="h-10 min-w-[126px] rounded-lg bg-[#147b86] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:bg-[#b2c1bf]"
+            >
+              Agree &amp; Continue
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
+  )
+}
+
 function SplashScreen({
   onGetStarted,
   onSignIn,
+  onOpenTerms,
+  onOpenPrivacy,
+  onOpenRefund,
 }: {
   onGetStarted: () => void
   onSignIn: () => void
+  onOpenTerms: () => void
+  onOpenPrivacy: () => void
+  onOpenRefund: () => void
 }) {
   return (
     <div className="landing min-h-dvh">
@@ -556,6 +811,7 @@ function SplashScreen({
             <a href="#how-it-works">How It Works</a><a href="#features">Features</a><a href="#membership">Membership</a><a href="#about">About</a>
           </nav>
           <div className="landing-nav-actions">
+            <ThemeToggle />
             <button type="button" onClick={onSignIn}>Login</button>
             <button type="button" className="landing-button landing-button-light" onClick={onGetStarted}>Get Started</button>
           </div>
@@ -635,7 +891,7 @@ function SplashScreen({
           <div><a href="#home" className="landing-brand"><LogoIcon className="landing-brand-mark" /><LogoLabel className="landing-brand-label" /></a><p className="landing-footer-tagline">Real Dates, Real Values, No Noise.</p></div>
           <div><h3>How It Works</h3><a href="#how-it-works">Our Process</a><a href="#features">Features</a><a href="#membership">Membership</a></div>
           <div><h3>Company</h3><a href="#about">About Courtium</a><a href="#contact">Contact</a><p>Contact details coming soon.</p></div>
-          <div><h3>Join the private list</h3><p>Coming soon.</p></div>
+          <div><h3>Legal</h3><button type="button" onClick={onOpenTerms}>Terms &amp; Conditions</button><button type="button" onClick={onOpenPrivacy}>Privacy Policy</button><button type="button" onClick={onOpenRefund}>Refund &amp; Cancellation Policy</button></div>
         </div>
         <div className="landing-footer-bottom"><div className="landing-container">© {new Date().getFullYear()} Courtium. All rights reserved.</div></div>
       </footer>
@@ -1373,6 +1629,44 @@ function CommunityQuestionsScreen({
 
 // ── Screen 5: Sign Up ─────────────────────────────────────────────────────
 
+function passwordChecks(password: string) {
+  return [
+    { label: "8 to 20 characters", ok: password.length >= 8 && password.length <= 20 },
+    { label: "At least one uppercase letter", ok: /[A-Z]/.test(password) },
+    { label: "At least one number", ok: /\d/.test(password) },
+    { label: "No spaces", ok: password.length > 0 && !/\s/.test(password) },
+  ]
+}
+
+function passwordMeetsRules(password: string) {
+  return passwordChecks(password).every((c) => c.ok)
+}
+
+function PasswordStrength({ password }: { password: string }) {
+  const checks = passwordChecks(password)
+  const passed = checks.filter((c) => c.ok).length
+  const level = !password ? "" : passed === checks.length ? "Strong" : passed >= 3 ? "Almost there" : "Weak"
+  const color = passed === checks.length ? "#15803d" : passed >= 3 ? "#b45309" : "#DC2626"
+  return (
+    <div id="password-rules" className="mt-2 px-1" aria-live="polite">
+      <div className="flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#d9e3e7]">
+          <div className="h-full rounded-full transition-all" style={{ width: password ? `${(passed / checks.length) * 100}%` : "0%", backgroundColor: color }} />
+        </div>
+        {level && <span className="text-xs font-bold" style={{ color }}>{level}</span>}
+      </div>
+      <ul className="mt-2 space-y-1 text-xs">
+        {checks.map((c) => (
+          <li key={c.label} style={{ color: c.ok ? "#15803d" : "#4A6B6F" }}>
+            <span aria-hidden="true">{c.ok ? "✓" : "○"}</span> {c.label}
+            <span className="sr-only">{c.ok ? " met" : " not met"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function SignUpScreen({
   onSignedIn,
   onSignIn,
@@ -1398,8 +1692,8 @@ function SignUpScreen({
 
   const passwordError = !password
     ? "Password is required"
-    : password.length < 8
-      ? "Password must be at least 8 characters"
+    : !passwordMeetsRules(password)
+      ? "Password does not meet all the requirements below"
       : undefined
 
   const showErr = (k: string, err?: string) =>
@@ -1441,6 +1735,8 @@ function SignUpScreen({
 
   setIsSubmitting(true)
   try {
+    const referralId = new URLSearchParams(window.location.search).get("ref")
+    const termsPrivacyConfirmed = window.sessionStorage.getItem("courtium_terms_privacy_confirmed") === "true"
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -1451,6 +1747,10 @@ function SignUpScreen({
           surname: surname || null,
           gender: gender || null,
           date_of_birth: dateOfBirth || null,
+          terms_privacy_confirmed: termsPrivacyConfirmed,
+          terms_privacy_document_version: TERMS_PRIVACY_DOCUMENT_VERSION,
+          terms_privacy_notice_version: TERMS_PRIVACY_NOTICE_VERSION,
+          ...(/^\d{3,19}$/.test(referralId ?? "") ? { referral_id: referralId } : {}),
         },
       },
     })
@@ -1463,7 +1763,7 @@ function SignUpScreen({
       } else if (msg.includes("rate limit") || msg.includes("too many")) {
         setAuthError("Too many attempts. Please wait a minute and try again.")
       } else if (msg.includes("password")) {
-        setAuthError("Password is too weak. Use at least 8 characters.")
+        setAuthError("Password is too weak. Use 8 to 20 characters with an uppercase letter and a number, and no spaces.")
       } else {
         setAuthError(error.message || "Could not create account right now. Please try again.")
       }
@@ -1476,6 +1776,12 @@ function SignUpScreen({
       return
     }
 
+    if (referralId) {
+      const url = new URL(window.location.href)
+      url.searchParams.delete("ref")
+      window.history.replaceState({}, "", url.toString())
+    }
+    if (termsPrivacyConfirmed) window.sessionStorage.removeItem("courtium_terms_privacy_confirmed")
     if (data.session) {
       onSignedIn()
     } else {
@@ -1569,7 +1875,11 @@ function SignUpScreen({
                   setTouched((t) => ({ ...t, password: true }))
                 }}
                 style={inputStyle("password", !!passwordError)}
+                autoComplete="new-password"
+                maxLength={64}
+                aria-describedby="password-rules"
               />
+              <PasswordStrength password={password} />
               {showErr("password", passwordError) && (
                 <p className="text-xs mt-1 px-1" style={{ color: "#DC2626" }}>
                   {passwordError}
@@ -1682,6 +1992,124 @@ function SignUpScreen({
 
 // ── New: Login (Sign In) screen ───────────────────────────────────────────
 
+function ForgotPasswordScreen({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
+  const [email, setEmail] = useState(initialEmail)
+  const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+
+  const submit = async () => {
+    if (sending) return
+    if (!valid) {
+      setError("Enter a valid email address")
+      return
+    }
+    setSending(true)
+    setError(null)
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin + window.location.pathname,
+    })
+    setSending(false)
+    const msg = String(resetError?.message || "").toLowerCase()
+    if (resetError && (msg.includes("rate limit") || msg.includes("too many") || resetError.status === 429)) {
+      setError("Too many requests. Please wait a few minutes and try again.")
+      return
+    }
+    // Same response whether or not the account exists, to prevent account enumeration
+    setSent(true)
+  }
+
+  return (
+    <AppShell>
+      <div className="w-full max-w-lg rounded-[26px] border border-white/80 bg-white/95 p-6 shadow-[0_24px_70px_rgba(31,95,92,0.2)] sm:p-10">
+        <h2 className="text-center text-[25px] font-bold tracking-[-0.04em] sm:text-[30px]" style={{ color: T.headingDark }}>
+          Reset your password
+        </h2>
+        {sent ? (
+          <div role="status" className="mt-5 text-center text-sm text-[#315b68]">
+            <p>If an account exists for <strong>{email.trim()}</strong>, we've sent a link to reset your password.</p>
+            <p className="mt-2 text-xs text-[#4A6B6F]">Check your spam folder. The link expires soon. Still stuck? Contact support.</p>
+            <button type="button" onClick={onBack} className="mt-6 w-full rounded-xl bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73]">
+              Back to sign in
+            </button>
+          </div>
+        ) : (
+          <div className="mt-5">
+            <p className="mb-4 text-center text-sm text-[#4A6B6F]">Enter your email and we'll send you a link to choose a new password.</p>
+            <FieldLabel>Email address</FieldLabel>
+            <input
+              type="email"
+              autoComplete="email"
+              placeholder="name@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              style={{ ...inputBase, padding: "14px 15px", borderRadius: "12px" }}
+            />
+            {error && <p role="alert" className="mt-2 text-xs" style={{ color: "#DC2626" }}>{error}</p>}
+            <div className="mt-6 flex gap-3">
+              <button type="button" onClick={onBack} disabled={sending} className="flex-1 rounded-xl border-2 border-[#147b86] px-4 py-3 text-sm font-bold text-[#147b86] hover:bg-[#eefafa] disabled:opacity-60">
+                Back
+              </button>
+              <button type="button" onClick={submit} disabled={sending} className="flex-1 rounded-xl bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-60">
+                {sending ? "Sending..." : "Send reset link"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  )
+}
+
+function ResetPasswordScreen({ onDone }: { onDone: () => void }) {
+  const [password, setPassword] = useState("")
+  const [confirm, setConfirm] = useState("")
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = async () => {
+    if (saving) return
+    if (!passwordMeetsRules(password)) return setError("Password does not meet all the requirements below")
+    if (password !== confirm) return setError("Passwords do not match")
+    setSaving(true)
+    setError(null)
+    const { error: updateError } = await supabase.auth.updateUser({ password })
+    if (updateError) {
+      setSaving(false)
+      setError("Could not update your password. The link may have expired; request a new one.")
+      return
+    }
+    await supabase.auth.signOut()
+    onDone()
+  }
+
+  return (
+    <AppShell homeLink={false}>
+      <div className="w-full max-w-lg rounded-[26px] border border-white/80 bg-white/95 p-6 shadow-[0_24px_70px_rgba(31,95,92,0.2)] sm:p-10">
+        <h2 className="text-center text-[25px] font-bold tracking-[-0.04em] sm:text-[30px]" style={{ color: T.headingDark }}>
+          Choose a new password
+        </h2>
+        <div className="mt-5 flex flex-col gap-4">
+          <div>
+            <FieldLabel>New password</FieldLabel>
+            <input type="password" autoComplete="new-password" maxLength={64} value={password} onChange={(e) => setPassword(e.target.value)} style={{ ...inputBase, padding: "14px 15px", borderRadius: "12px" }} />
+            <PasswordStrength password={password} />
+          </div>
+          <div>
+            <FieldLabel>Confirm new password</FieldLabel>
+            <input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} style={{ ...inputBase, padding: "14px 15px", borderRadius: "12px" }} />
+          </div>
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm" style={{ color: "#DC2626" }}>{error}</p>}
+        <button type="button" onClick={submit} disabled={saving} className="mt-6 w-full rounded-xl bg-[#147b86] px-4 py-3 text-sm font-bold text-white hover:bg-[#106b73] disabled:opacity-60">
+          {saving ? "Saving..." : "Update password"}
+        </button>
+      </div>
+    </AppShell>
+  )
+}
+
 function LoginScreen({
   onBack,
   onProceedToOverlay,
@@ -1702,6 +2130,7 @@ function LoginScreen({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [nextAllowedLoginAt, setNextAllowedLoginAt] = useState<number>(0)
   const [cooldownMs, setCooldownMs] = useState(0)
+  const [forgot, setForgot] = useState(false)
 
   useEffect(() => {
     return () => {
@@ -1822,6 +2251,10 @@ function LoginScreen({
     }
   }
 
+  if (forgot) {
+    return <ForgotPasswordScreen initialEmail={email} onBack={() => setForgot(false)} />
+  }
+
   return (
     <AppShell>
       {isSubmitting && (
@@ -1831,11 +2264,9 @@ function LoginScreen({
           aria-live="polite"
           aria-busy="true"
         >
-          <div
-            className="h-12 w-12 animate-spin rounded-full border-4 border-[#d9e9e7] border-t-[#147b86]"
-            role="status"
-            aria-label="Signing in"
-          />
+          <div role="status" aria-label="Signing in" className="text-[#167b83]">
+            <LogoIcon className="h-14 w-14 animate-spin" />
+          </div>
         </div>
       )}
 
@@ -1925,6 +2356,16 @@ function LoginScreen({
                   {passwordError}
                 </p>
               )}
+              <div className="mt-2 text-right">
+                <button
+                  type="button"
+                  onClick={() => setForgot(true)}
+                  disabled={isSubmitting}
+                  className="text-xs font-bold text-[#147b86] underline hover:text-[#106b73]"
+                >
+                  Forgot password?
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1966,6 +2407,30 @@ function LoginScreen({
 
 function LogoMark() {
   return <LogoIcon className="h-8 w-8" />
+}
+
+function RouteLoading() {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 8000)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center" style={{ background: APP_BACKGROUND }}>
+      <div role="status" aria-label="Loading" className="text-[#167b83]">
+        <LogoIcon className="h-14 w-14 animate-spin" />
+      </div>
+      {slow && (
+        <div role="alert" className="max-w-xs">
+          <p className="text-sm font-semibold text-[#183d4d]">This is taking longer than usual.</p>
+          <p className="mt-1 text-xs text-[#4A6B6F]">Check your connection, or try again.</p>
+          <button type="button" onClick={() => window.location.reload()} className="mt-3 h-10 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]">
+            Reload
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function DashboardNavIcon({ item }: { item: string }) {
@@ -2023,6 +2488,11 @@ function DashboardNavIcon({ item }: { item: string }) {
       <>
         <circle cx="9" cy="8" r="3" />
         <path d="M3 20v-1a6 6 0 0 1 12 0v1M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1" />
+      </>
+    ),
+    Rewards: (
+      <>
+        <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4ZM7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4" />
       </>
     ),
     "Book a 1-2-1 session": (
@@ -2254,7 +2724,7 @@ function MatchingAuditPage({ onBack }: { onBack: () => void }) {
           <section key={`${row.run_date}-${row.male_user_id}-${row.female_user_id}`} className="rounded-xl border border-[#d9e3e7] bg-white p-5 text-sm text-[#315b68]">
             <h2 className="font-bold text-[#183d4d]">{row.male_first_name || row.male_user_id} / {row.female_first_name || row.female_user_id} — {row.run_date}</h2>
             <p className="mt-2">Stage 1: male score {row.male_fit_score}%, female score {row.female_fit_score}%.</p>
-            <p className="mt-1">Recommendation eligibility: {row.passed_preferences && row.passed_threshold ? "eligible" : "not eligible"} at the time of this run.</p>
+            <p className="mt-1">Fit score threshold at the time of this run: {row.passed_threshold ? "passed" : "not passed"}.</p>
             <details className="mt-2">
               <summary className="cursor-pointer">Score breakdowns and user IDs</summary>
               <p className="mt-2 break-all">Male: {row.male_user_id}</p>
@@ -2272,6 +2742,8 @@ function MatchingAuditPage({ onBack }: { onBack: () => void }) {
 function DashboardScreen({
   onOpenHome,
   onOpenProfile,
+  onOpenReferral,
+  onOpenRewards,
   onOpenQuestionnaire,
   onOpenRecommendations,
   onOpenDates,
@@ -2287,6 +2759,8 @@ function DashboardScreen({
 }: {
   onOpenHome?: () => void
   onOpenProfile?: () => void
+  onOpenReferral?: () => void
+  onOpenRewards?: () => void
   onOpenQuestionnaire?: () => void
   onOpenRecommendations?: () => void
   onOpenDates?: () => void
@@ -2448,6 +2922,33 @@ const showResume =
   questionnaireCurrentQuestion > 0 &&
   !!onOpenQuestionnaire
 const lastActivity = formatLastActivity(lastSavedAt)
+const onboardingSteps = [
+  {
+    done: questionnaireComplete,
+    title: showResume ? "Pick up where you left off" : "Complete your questionnaire",
+    text: showResume
+      ? `You stopped at question ${questionnaireCurrentQuestion}${lastActivity ? ` · Last activity ${lastActivity}` : ""}.`
+      : "Answer a few questions so we can find your matches. It takes about 10 minutes.",
+    cta: showResume ? "Resume" : "Start questionnaire",
+    action: onOpenQuestionnaire,
+  },
+  {
+    done: !!profilePhoto,
+    title: "Add a profile photo",
+    text: "Add a selfie to your profile.",
+    cta: "Upload selfie",
+    action: onOpenSelfie,
+  },
+  {
+    done: sandboxVerified,
+    title: "Verify your identity",
+    text: "Verification is completed from your recommendations.",
+    cta: "Go to recommendations",
+    action: questionnaireComplete ? onOpenRecommendations : undefined,
+  },
+]
+const completedSteps = onboardingSteps.filter((s) => s.done).length
+const nextStep = onboardingSteps.find((s) => !s.done)
   const [localNavOpen, setLocalNavOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 768,
   )
@@ -2455,6 +2956,13 @@ const lastActivity = formatLastActivity(lastSavedAt)
   const setIsNavOpen = onNavOpenChange ?? setLocalNavOpen
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const profileMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!isNavOpen) return
+    const collapseNav = () => setIsNavOpen(false)
+    window.addEventListener("scroll", collapseNav, { passive: true })
+    return () => window.removeEventListener("scroll", collapseNav)
+  }, [isNavOpen, setIsNavOpen])
 
   useEffect(() => {
     function handleDocClick(e: MouseEvent) {
@@ -2484,6 +2992,7 @@ const lastActivity = formatLastActivity(lastSavedAt)
     "Location",
     "Report User",
     "Refer a friend",
+    "Rewards",
     "Book a 1-2-1 session",
     "Convein",
     "Sign Out",
@@ -2494,7 +3003,7 @@ const lastActivity = formatLastActivity(lastSavedAt)
       className="min-h-dvh sm:p-3 md:p-[11px]"
       style={{ background: APP_BACKGROUND }}
     >
-      <div className="relative mx-auto flex min-h-dvh max-w-[1420px] overflow-hidden shadow-[0_12px_26px_rgba(40,61,66,0.1)] sm:min-h-[calc(100vh-24px)] sm:rounded-[18px] sm:border sm:border-[#d4dfe2] md:min-h-[calc(100vh-22px)]">
+      <div className="relative mx-auto flex min-h-dvh max-w-[1420px] overflow-clip shadow-[0_12px_26px_rgba(40,61,66,0.1)] sm:min-h-[calc(100vh-24px)] sm:rounded-[18px] sm:border sm:border-[#d4dfe2] md:min-h-[calc(100vh-22px)]">
         {isNavOpen && (
           <button
             type="button"
@@ -2510,39 +3019,32 @@ const lastActivity = formatLastActivity(lastSavedAt)
             "fixed inset-y-0 left-0 z-40 w-[min(82vw,280px)] shrink-0 overflow-y-auto overscroll-contain rounded-r-[22px] border-r border-[#d7e1e4] bg-[#f7fafa] px-3 py-4 shadow-xl transition-all duration-200 md:relative md:z-auto md:translate-x-0 md:overflow-visible md:overscroll-auto md:rounded-none md:shadow-none",
             isNavOpen
               ? "translate-x-0 md:w-[256px]"
-              : "-translate-x-full border-r-0 px-0 py-0 md:w-16 md:border-r md:px-2 md:py-4",
+              : "-translate-x-full border-r-0 px-0 py-0 md:hidden",
           ].join(" ")}
         >
-          <div
-            className={[
-              "flex items-center gap-3 py-2 text-[#167b83]",
-              isNavOpen ? "px-2" : "justify-center px-0",
-            ].join(" ")}
-          >
-            <LogoMark />
-            <div className="hidden sm:block">
-              {isNavOpen && <LogoLabel className="h-auto w-[116px]" />}
-            </div>
-            {isNavOpen && (
+          {isNavOpen && (
+            <div className="flex justify-end md:hidden">
               <button
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={() => setIsNavOpen(false)}
-                className="ml-auto flex h-10 w-10 items-center justify-center rounded-lg text-[#147b86] hover:bg-[#edf5f6] md:hidden"
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-[#147b86] hover:bg-[#edf5f6]"
               >
                 <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M6 6l12 12M18 6L6 18" />
                 </svg>
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
-          <nav className="mt-7 space-y-1.5">
+          <nav className="mt-2 space-y-1.5">
             {navItems.map((item) => {
               const isAvailableBeforeQuestionnaire = [
                 "Home",
                 "Profile",
                 "My Questionnaire",
+                "Refer a friend",
+                "Rewards",
                 "Matching Audit",
                 "Report User",
                 "Sign Out",
@@ -2566,6 +3068,14 @@ const lastActivity = formatLastActivity(lastSavedAt)
                     }
                     if (item === "Profile" && onOpenProfile) {
                       onOpenProfile()
+                      return
+                    }
+                    if (item === "Refer a friend" && onOpenReferral) {
+                      onOpenReferral()
+                      return
+                    }
+                    if (item === "Rewards" && onOpenRewards) {
+                      onOpenRewards()
                       return
                     }
                     if (item === "My Questionnaire" && onOpenQuestionnaire) {
@@ -2620,7 +3130,7 @@ const lastActivity = formatLastActivity(lastSavedAt)
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col bg-[#f1f6f7]">
-          <header className="sticky top-0 z-20 flex items-center justify-between min-h-[60px] border-b border-[#d7e1e4] bg-white px-3 pt-[env(safe-area-inset-top)] sm:px-6 sm:pt-0 md:px-7">
+          <header className="dashboard-header sticky top-0 z-20 flex items-center justify-between min-h-[60px] border-b border-[#d7e1e4] bg-white px-3 pt-[env(safe-area-inset-top)] sm:px-6 sm:pt-0 md:px-7">
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -2635,19 +3145,20 @@ const lastActivity = formatLastActivity(lastSavedAt)
                 </svg>
               </button>
 
-              <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Courtium home"
+                onClick={() => onOpenHome?.()}
+                className="flex items-center gap-2 text-[#167b83]"
+              >
                 <LogoMark />
-                {!isNavOpen && (
-                  <div className="ml-2">
-                    <LogoLabel className="h-auto w-[96px] sm:w-[116px]" />
-                  </div>
-                )}
-              </div>
+                <LogoLabel className="h-auto w-[96px] sm:w-[116px]" />
+              </button>
             </div>
 
             <div className="flex items-center gap-4">
+              <ThemeToggle />
               <nav className="hidden md:flex items-center gap-5 text-[11px] font-bold text-[#183d4d]">
-                <a href="#home">Home</a>
                 <a className="hidden lg:inline" href="#contact">Contact us</a>
                 <button type="button" className="hidden lg:inline" onClick={onOpenReport}>Report user</button>
                 <button type="button" onClick={onSignOut} className="text-inherit hidden lg:inline">Sign Out</button>
@@ -2722,8 +3233,38 @@ const lastActivity = formatLastActivity(lastSavedAt)
             </div>
           </header>
 
-          <main className="flex-1 overflow-auto px-4 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-8 sm:pb-24 md:px-9 md:pb-8">
+          <main onScroll={(event) => { if (event.target === event.currentTarget && isNavOpen) setIsNavOpen(false) }} className="flex-1 overflow-auto px-4 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-8 sm:pb-24 md:px-9 md:pb-8">
             {pageContent ?? <div className="mx-auto w-full max-w-[900px]">
+              <div className="mb-5">
+                <h1 className="text-[24px] font-bold tracking-[-0.04em] text-[#183d4d] sm:text-[27px]">
+                  {firstName ? `Welcome ${firstName}` : "Welcome"}
+                </h1>
+                <p className="mt-1 text-[13px] leading-5 text-[#7892a0]">
+                  Complete your onboarding steps to unlock your full dashboard experience.
+                </p>
+                {sandboxVerified && <div className="mt-2"><SandboxVerifiedBadge /></div>}
+                {verificationStatusError && <p role="alert" className="mt-2 text-sm text-red-700">{verificationStatusError}</p>}
+              </div>
+              <section aria-labelledby="next-step-heading" className="mb-5 rounded-[18px] border border-[#70b3b7] bg-[#f0fbfa] p-5 shadow-sm sm:px-6">
+                <div className="flex items-center justify-between gap-3 text-[12px] font-bold text-[#315b68]">
+                  <span>{completedSteps} of {onboardingSteps.length} steps complete</span>
+                  <span className="uppercase tracking-wide text-[#147b86]">{nextStep ? "Next step" : "All set"}</span>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#d9e3e7]" role="progressbar" aria-valuemin={0} aria-valuemax={onboardingSteps.length} aria-valuenow={completedSteps} aria-label="Onboarding progress">
+                  <div className="h-full rounded-full bg-[#147b86]" style={{ width: `${(completedSteps / onboardingSteps.length) * 100}%` }} />
+                </div>
+                <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 id="next-step-heading" className="text-[16px] font-bold text-[#1c4050]">{nextStep ? nextStep.title : "Onboarding complete"}</h2>
+                    <p className="mt-1 text-[13px] leading-5 text-[#4A6B6F]">{nextStep ? nextStep.text : "You're ready for matches and dates."}</p>
+                  </div>
+                  {nextStep?.action && (
+                    <button type="button" onClick={nextStep.action} className="h-10 shrink-0 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]">
+                      {nextStep.cta}
+                    </button>
+                  )}
+                </div>
+              </section>
               <div aria-live="polite">
                 {pendingDateBookings.length > 0 && (
                   <section className="mb-5 flex flex-col gap-4 rounded-[18px] border border-[#70b3b7] bg-[#e8f8f6] p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
@@ -2751,39 +3292,6 @@ const lastActivity = formatLastActivity(lastSavedAt)
               ))}
               {questionnaireComplete && <DatePushSettings />}
               <MatchingStatusControl />
-              <h1 className="text-[24px] font-bold tracking-[-0.04em] text-[#183d4d] sm:text-[27px]">
-                {firstName ? `Welcome ${firstName}` : "Welcome"}
-              </h1>
-              {sandboxVerified && <div className="mt-2"><SandboxVerifiedBadge /></div>}
-              {verificationStatusError && <p role="alert" className="mt-2 text-sm text-red-700">{verificationStatusError}</p>}
-              <p className="mt-1 text-[13px] leading-5 text-[#7892a0]">
-                Your Courtium journey continues here.
-              </p>
-
-              {onOpenSelfie && (
-                <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[#d9e3e7] bg-white p-5">
-                  <div>
-                    <h2 className="text-[15px] font-bold text-[#1c4050]">Profile photo</h2>
-                    <p className="mt-1 text-[13px] text-[#7892a0]">
-                      {profilePhoto ? "Update your selfie whenever you need to." : "Add a selfie to your profile."}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenSelfie}
-                    className="rounded-[9px] border border-[#147b86] px-4 py-2 text-sm font-bold text-[#147b86] hover:bg-[#eefafa]"
-                  >
-                    {profilePhoto ? "Change selfie" : "Upload selfie"}
-                  </button>
-                </section>
-              )}
-
-              <section className="mt-6 rounded-[15px] border border-[#d9e3e7] bg-white p-5 sm:mt-7 sm:px-6 sm:py-5">
-                <h2 className="text-[17px] font-bold text-[#1c4050] sm:text-[18px]">Welcome to Courtium</h2>
-                <p className="mt-2 text-[13px] leading-5 text-[#7892a0]">
-                  Complete your onboarding steps to unlock your full dashboard experience.
-                </p>
-              </section>
               {recommendationLoadError && (
                 <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                   {recommendationLoadError}
@@ -2817,26 +3325,6 @@ const lastActivity = formatLastActivity(lastSavedAt)
                   </div>
                 </section>
               )}
-                {showResume && (
-                <section className="mt-4 flex flex-col gap-3 rounded-[15px] border border-[#70b3b7] bg-[#f0fbfa] p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                  <div>
-                    <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">
-                      Pick up where you left off
-                    </h2>
-                    <p className="mt-1 text-[12px] leading-5 text-[#4A6B6F]">
-                      Your questionnaire is in progress. You stopped at question {questionnaireCurrentQuestion}
-                      {lastActivity ? ` · Last activity ${lastActivity}` : ""}.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenQuestionnaire}
-                    className="h-10 shrink-0 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]"
-                  >
-                    Resume
-                  </button>
-                </section>
-              )}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <section className="min-h-[132px] rounded-[15px] border border-[#d9e3e7] bg-white p-5 sm:min-h-[168px] sm:px-6 sm:py-5">
                   <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">Your membership</h2>
@@ -2852,10 +3340,6 @@ const lastActivity = formatLastActivity(lastSavedAt)
                       </dd>
                     </div>
                   </dl>
-                </section>
-                <section className="min-h-[132px] rounded-[15px] border border-[#d9e3e7] bg-white p-5 sm:min-h-[168px] sm:px-6 sm:py-5">
-                  <h2 className="text-[15px] font-bold text-[#1c4050] sm:text-[16px]">Next step</h2>
-                  <p className="mt-3 text-[12px] leading-5 text-[#7892a0]">After payment, continue to your questionnaire.</p>
                 </section>
               </div>
               {/* SNIPPET FOR This will take about 10 minutes to complete */}
@@ -3056,17 +3540,25 @@ function SummaryModal({
     preferredPartnerReligion,
     preferredPartnerAgeRange,
     questionnaireAdditionalAnswers,
+    questionnaireComplete,
+    lockedUntil,
     setLockedUntil,
     setQuestionnaireComplete,
     saveProgress,
   } = useProgress()
 
   const [stage, setStage] = useState<null | "confirm" | "saved">(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState("")
 
   if (!visible) return null
 
   const renderAdditionalAnswers = () =>
     ADDITIONAL_QUESTIONNAIRE_QUESTIONS.map((q) => {
+      if (q.showWhen) {
+        const trigger = questionnaireAdditionalAnswers[q.showWhen.questionId]
+        if (typeof trigger !== "string" || !q.showWhen.values.includes(trigger)) return null
+      }
       const ans = questionnaireAdditionalAnswers[q.id]
       if (ans === undefined || (Array.isArray(ans) && ans.length === 0) || (typeof ans === "string" && ans.trim() === "")) return null
       const display = Array.isArray(ans) ? ans.join(", ") : String(ans)
@@ -3105,7 +3597,7 @@ function SummaryModal({
               Check your answers below. Edit to make changes, or Save to confirm and lock them for 3 months.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="ml-2 text-sm font-semibold text-[#147b86]">
+          <button type="button" onClick={onClose} disabled={saving || stage === "saved"} className="ml-2 text-sm font-semibold text-[#147b86] disabled:opacity-50">
             Close
           </button>
         </div>
@@ -3161,6 +3653,7 @@ function SummaryModal({
             <button
               type="button"
               onClick={onClose}
+              disabled={saving || stage === "saved"}
               className="w-full sm:w-auto flex-1 rounded-[10px] border-2 border-[#147b86] px-4 py-2 text-sm font-bold text-[#147b86] hover:bg-[#eefafa]"
             >
               Edit
@@ -3170,6 +3663,7 @@ function SummaryModal({
               <button
                 type="button"
                 onClick={() => setStage("confirm")}
+                disabled={saving || stage === "saved"}
                 className="w-full rounded-[10px] bg-[#147b86] px-4 py-2 text-sm font-bold text-white hover:bg-[#106b73]"
               >
                 Save
@@ -3186,27 +3680,39 @@ function SummaryModal({
                 <button
                   type="button"
                   onClick={() => setStage(null)}
+                  disabled={saving}
                   className="w-full sm:w-auto rounded-[8px] border-2 border-[#147b86] px-4 py-2 font-bold text-[#147b86] hover:bg-[#eefafa]"
                 >
                   No
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={saving}
+                  onClick={async () => {
+                  setSaving(true)
+                  setSaveError("")
                   const lockDate = new Date()
                   lockDate.setMonth(lockDate.getMonth() + 3)
                   setLockedUntil(lockDate.toISOString())
                   setQuestionnaireComplete(true)
-                  setStage("saved")
-                  saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
-                    console.error("saveProgress (lock) failed:", e),
-                  )
+                  try {
+                    await saveProgress({ resumeScreen: "questionnaire", requireSuccess: true })
+                    setStage("saved")
+                  } catch (error) {
+                    console.error("Questionnaire lock save failed:", error)
+                    setLockedUntil(lockedUntil)
+                    setQuestionnaireComplete(questionnaireComplete)
+                    setSaveError("We couldn't save your answers. Please try again.")
+                  } finally {
+                    setSaving(false)
+                  }
                 }}
                   className="w-full sm:w-auto rounded-[8px] bg-[#147b86] px-4 py-2 font-bold text-white hover:bg-[#106b73]"
                 >
-                  Yes
+                  {saving ? "Saving…" : "Yes"}
                 </button>
               </div>
+              {saveError && <p role="alert" className="mt-3 text-sm text-red-700">{saveError}</p>}
             </div>
           )}
 
@@ -3234,7 +3740,7 @@ function SummaryModal({
 
 // ── Questionnaire screen ──────────────────────────────────────────────────
 
-function QuestionnaireScreen({
+function SectionedQuestionnaireScreen({
   onComplete,
   onLater,
   onSignOut,
@@ -3245,725 +3751,248 @@ function QuestionnaireScreen({
   onSignOut: () => void
   preserveCompletionIfUnchanged?: boolean
 }) {
+  const progress = useProgress()
   const {
-    questionnaireLocation,
-    setQuestionnaireLocation,
-    questionnaireOrigin,
-    setQuestionnaireOrigin,
-    questionnaireReligion,
-    setQuestionnaireReligion,
-    partnerReligionPreference,
-    setPartnerReligionPreference,
-    preferredPartnerReligion,
-    setPreferredPartnerReligion,
-    preferredPartnerAgeRange,
-    setPreferredPartnerAgeRange,
-    questionnaireAdditionalAnswers,
-    setQuestionnaireAdditionalAnswers,
-    questionnaireComplete,
-    setQuestionnaireComplete,
-    setLastSavedAt,
-    lockedUntil,
-    saveProgress,
-
-    questionnaireCurrentQuestion,
-    setQuestionnaireCurrentQuestion,
-    questionnaireShowSummary,
-    setQuestionnaireShowSummary,
-    questionnaireShowLockedModal,
-    setQuestionnaireShowLockedModal,
-  } = useProgress()
-
-  const questionnaireSnapshot = JSON.stringify([
+    firstName, selectedPlan, questionnaireLocation, questionnaireOrigin,
+    questionnaireReligion, partnerReligionPreference, preferredPartnerReligion,
+    preferredPartnerAgeRange, questionnaireAdditionalAnswers, questionnaireComplete,
+    lockedUntil, questionnaireShowSummary, questionnaireShowLockedModal,
+    setQuestionnaireLocation, setQuestionnaireOrigin, setQuestionnaireReligion,
+    setPartnerReligionPreference, setPreferredPartnerReligion, setPreferredPartnerAgeRange,
+    setQuestionnaireAdditionalAnswers, setQuestionnaireComplete, setLastSavedAt,
+    setQuestionnaireCurrentQuestion, setQuestionnaireShowSummary, setQuestionnaireShowLockedModal, saveProgress,
+  } = progress
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle")
+  const saveQueue = useRef<Promise<void>>(Promise.resolve())
+  const saveVersion = useRef(0)
+  const snapshot = JSON.stringify([
     questionnaireLocation, questionnaireOrigin, questionnaireReligion,
     partnerReligionPreference, preferredPartnerReligion, preferredPartnerAgeRange,
     questionnaireAdditionalAnswers,
   ])
-  const initialQuestionnaire = useRef({ complete: questionnaireComplete, snapshot: questionnaireSnapshot })
+  const initialQuestionnaire = useRef({ complete: questionnaireComplete, snapshot })
 
   useEffect(() => {
     if (!lockedUntil || questionnaireShowSummary) return
-    const now = Date.now()
     const lockTime = new Date(lockedUntil).getTime()
-    if (!isNaN(lockTime) && lockTime > now) {
-      setQuestionnaireShowLockedModal(true)
-    }
+    if (!Number.isNaN(lockTime) && lockTime > Date.now()) setQuestionnaireShowLockedModal(true)
   }, [lockedUntil, questionnaireShowSummary, setQuestionnaireShowLockedModal])
 
-  const isLocationComplete =
-    questionnaireLocation.state.trim() !== "" &&
-    questionnaireLocation.localGovernment.trim() !== ""
-  const isOriginComplete =
-    questionnaireOrigin.state.trim() !== "" &&
-    questionnaireOrigin.localGovernment.trim() !== ""
-  const isReligionComplete =
-    typeof questionnaireReligion === "string" &&
-    questionnaireReligion.trim() !== ""
-  const isPartnerReligionPreferenceComplete =
-    partnerReligionPreference === "Yes" ||
-    partnerReligionPreference === "No" ||
-    partnerReligionPreference === "I’m Indifferent"
-  const isPreferredPartnerReligionComplete =
-    preferredPartnerReligion === "Christianity" ||
-    preferredPartnerReligion === "Islam" ||
-    preferredPartnerReligion === "Traditional"
-
-  const isPreferredPartnerAgeRangeComplete =
-    preferredPartnerAgeRange === "27-32" ||
-    preferredPartnerAgeRange === "33-38" ||
-    preferredPartnerAgeRange === "38+" ||
-    preferredPartnerAgeRange === "I am indifferent"
-
-  const needsPreferredReligion = partnerReligionPreference === "Yes"
-  const ageRangeQuestion = needsPreferredReligion ? 6 : 5
-
-  const visibleAdditionalQuestions = ADDITIONAL_QUESTIONNAIRE_QUESTIONS.filter(
-    (question) => {
-      if (!question.showWhen) return true
-      const trigger = questionnaireAdditionalAnswers[question.showWhen.questionId]
-      if (trigger === undefined || trigger === null) return false
-
-      if (Array.isArray(trigger)) {
-        return trigger.some((t) => question.showWhen!.values.includes(String(t)))
-      }
-      return question.showWhen.values.includes(String(trigger))
-    },
-  )
-
-  const totalQuestions = ageRangeQuestion + visibleAdditionalQuestions.length
-
-  const firstIncompleteAdditionalQuestion = visibleAdditionalQuestions.findIndex(
-    (question) => {
-      const answer = questionnaireAdditionalAnswers[question.id]
-      return question.multiple
-        ? !Array.isArray(answer) || answer.length === 0
-        : typeof answer !== "string" || answer.trim() === ""
-    },
-  )
-
-  const computeInitialQuestion = () =>
-    !isLocationComplete
-      ? 1
-      : !isOriginComplete
-        ? 2
-        : !isReligionComplete
-          ? 3
-          : !isPartnerReligionPreferenceComplete
-            ? 4
-            : needsPreferredReligion &&
-                !isPreferredPartnerReligionComplete
-              ? 5
-              : !isPreferredPartnerAgeRangeComplete
-                ? ageRangeQuestion
-                : firstIncompleteAdditionalQuestion >= 0
-                  ? ageRangeQuestion + firstIncompleteAdditionalQuestion + 1
-                  : 1
-
- useEffect(() => {
-  if (questionnaireCurrentQuestion == null) {
-    setQuestionnaireCurrentQuestion(computeInitialQuestion())
-    return
-  }
-  const clamped = Math.max(1, Math.min(totalQuestions || 1, questionnaireCurrentQuestion))
-  if (clamped !== questionnaireCurrentQuestion) setQuestionnaireCurrentQuestion(clamped)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [totalQuestions, questionnaireCurrentQuestion])
-  const currentQuestion = questionnaireCurrentQuestion ?? computeInitialQuestion()
-
-  const getVisibleQuestionNumbers = () => {
-    const nums: number[] = [1, 2, 3, 4]
-    if (needsPreferredReligion) nums.push(5)
-    nums.push(ageRangeQuestion)
-    for (let i = 0; i < visibleAdditionalQuestions.length; i++) {
-      nums.push(ageRangeQuestion + 1 + i)
-    }
-    return nums
-  }
-
-  const currentAdditionalQuestion =
-    currentQuestion > ageRangeQuestion
-      ? visibleAdditionalQuestions[currentQuestion - ageRangeQuestion - 1]
-      : null
-  const currentAdditionalAnswer = currentAdditionalQuestion
-    ? questionnaireAdditionalAnswers[currentAdditionalQuestion.id]
-    : undefined
-  const isCurrentAdditionalQuestionComplete = currentAdditionalQuestion
-    ? currentAdditionalQuestion.multiple
-      ? Array.isArray(currentAdditionalAnswer) &&
-        currentAdditionalAnswer.length > 0
-      : typeof currentAdditionalAnswer === "string" &&
-        currentAdditionalAnswer.trim() !== ""
-    : true
-  const selectedLocationState = nigeriaLocations.find(
-    (location) => location.state === questionnaireLocation.state,
-  )
-  const selectedOriginState = nigeriaLocations.find(
-    (location) => location.state === questionnaireOrigin.state,
-  )
-
-  const updateOrigin = (
-    field: keyof typeof questionnaireOrigin,
-    value: string,
-  ) => {
-    setQuestionnaireOrigin({
-      ...questionnaireOrigin,
-      [field]: value,
-    })
-  }
-
-  const getQuestionTitle = (qNum: number) => {
-    if (qNum > ageRangeQuestion) {
-      const idx = qNum - ageRangeQuestion - 1
-      return visibleAdditionalQuestions[idx]?.text ?? ""
-    }
-    switch (qNum) {
-      case 1:
-        return "Where are you located?"
-      case 2:
-        return "What is your state of Origin?"
-      case 3:
-        return "What is your religion?"
-      case 4:
-        return "Do you have a strong preference for a partner's religion?"
-      case 5:
-        return "What is the strong preference you are looking for?"
-      default:
-        return "What is the preferred age range you are looking for in a partner?"
-    }
-  }
-
-  const getQuestionPreview = (qNum: number): string[] => {
-    if (qNum > ageRangeQuestion) {
-      const idx = qNum - ageRangeQuestion - 1
-      return visibleAdditionalQuestions[idx]?.options ?? []
-    }
-    switch (qNum) {
-      case 1:
-        return questionnaireLocation.state ? [questionnaireLocation.state] : ["State selector"]
-      case 2:
-        return questionnaireOrigin.state ? [questionnaireOrigin.state] : ["State of origin selector"]
-      case 3:
-        return ["Christianity", "Islam", "Traditional", "All in one", "None"]
-      case 4:
-        return ["Yes", "No", "I’m Indifferent"]
-      case 5:
-        return ["Christianity", "Islam", "Traditional"]
-      default:
-        return ["27-32", "33-38", "38+", "I am indifferent"]
-    }
-  }
-
-  const goToNext = () => {
-    const visible = getVisibleQuestionNumbers()
-    const cur = currentQuestion
-    const idx = visible.indexOf(cur)
-    if (idx === -1) {
-      const next = visible.find((n) => n > cur) ?? visible[visible.length - 1]
-      setQuestionnaireCurrentQuestion(next)
-      return
-    }
-    if (idx < visible.length - 1) {
-      setQuestionnaireCurrentQuestion(visible[idx + 1])
-    } else {
-      setQuestionnaireCurrentQuestion(visible[visible.length - 1])
-    }
-  }
-
-  const goToPrevious = () => {
-    const visible = getVisibleQuestionNumbers()
-    const cur = currentQuestion
-    const idx = visible.indexOf(cur)
-    if (idx === -1) {
-      const prev = [...visible].reverse().find((n) => n < cur) ?? visible[0]
-      setQuestionnaireCurrentQuestion(prev)
-      return
-    }
-    if (idx > 0) {
-      setQuestionnaireCurrentQuestion(visible[idx - 1])
-    } else {
-      setQuestionnaireCurrentQuestion(visible[0])
-    }
-  }
-
-  const finishQuestionnaire = () => {
-    if (
-      !isPartnerReligionPreferenceComplete ||
-      (needsPreferredReligion && !isPreferredPartnerReligionComplete) ||
-      !isPreferredPartnerAgeRangeComplete ||
-      !visibleAdditionalQuestions.every((question) => {
-        const answer = questionnaireAdditionalAnswers[question.id]
-        return question.multiple
-          ? Array.isArray(answer) && answer.length > 0
-          : typeof answer === "string" && answer.trim() !== ""
-      })
-    ) {
-      return
-    }
-    setQuestionnaireComplete(true)
-    onComplete()
-  }
-
-  const handleDoItLater = () => {
-  setLastSavedAt(new Date().toISOString())
-  if (!preserveCompletionIfUnchanged || !initialQuestionnaire.current.complete || initialQuestionnaire.current.snapshot !== questionnaireSnapshot) {
-    setQuestionnaireComplete(false)
-  }
-  onLater() // navigate right away
-  // fire-and-forget save, don't block the UI
-  saveProgress({ resumeScreen: "dashboard" }).catch((err) =>
-    console.error("saveProgress (do it later) failed:", err),
-  )
-}
-
-  const isPrimaryDisabled =
-    currentQuestion === 1
-      ? !isLocationComplete
-      : currentQuestion === 2
-        ? !isOriginComplete
-        : currentQuestion === 3
-          ? !isReligionComplete
-          : currentQuestion === 4
-            ? !isPartnerReligionPreferenceComplete
-            : needsPreferredReligion && currentQuestion === 5
-              ? !isPreferredPartnerReligionComplete
-              : currentQuestion > ageRangeQuestion
-                ? !isCurrentAdditionalQuestionComplete
-                : !isPreferredPartnerAgeRangeComplete
-
-  const handlePrimaryAction = () => {
-  const visible = getVisibleQuestionNumbers()
-  const curIdx = visible.indexOf(currentQuestion)
-  const isLastVisible = curIdx === visible.length - 1
-
-  setLastSavedAt(new Date().toISOString()) // updates progressRef synchronously
-
-  if (isLastVisible) {
-    if (isPrimaryDisabled) return
-    setQuestionnaireShowSummary(true)
-    saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
-      console.error("saveProgress (finish) failed:", e),
+  const queueSave = (resumeScreen: string) => {
+    const version = ++saveVersion.current
+    setSaveStatus("saving")
+    const next = saveQueue.current.catch(() => undefined).then(() =>
+      saveProgress({ resumeScreen, requireSuccess: true }),
     )
-    return
+    saveQueue.current = next
+    next.then(
+      () => { if (saveVersion.current === version) setSaveStatus("saved") },
+      (error) => {
+        console.error("Questionnaire save failed:", error)
+        if (saveVersion.current === version) setSaveStatus("error")
+      },
+    )
+    return next
   }
 
-  goToNext()
-  saveProgress({ resumeScreen: "questionnaire" }).catch((e) =>
-    console.error("saveProgress (next) failed:", e),
+  const saveAnswer = (id: string) => {
+    const index = sections.flatMap((section) => section.questions).findIndex((question) => question.id === id)
+    if (index >= 0) setQuestionnaireCurrentQuestion(index + 1)
+    setLastSavedAt(new Date().toISOString())
+    void queueSave("questionnaire").catch(() => undefined)
+  }
+
+  const options = (
+    id: string,
+    choices: string[],
+    value: string | string[],
+    change: (value: string | string[]) => void,
+    multiple = false,
+  ) => (
+    <>
+      {multiple && <p className="questionnaire-hint">Select all that apply.</p>}
+      <div className="questionnaire-options">
+        {choices.map((choice) => {
+          const checked = Array.isArray(value) ? value.includes(choice) : value === choice
+          return (
+            <label key={choice} className="questionnaire-option">
+              <input
+                type={multiple ? "checkbox" : "radio"}
+                name={`questionnaire-${id}`}
+                value={choice}
+                checked={checked}
+                onChange={() => {
+                  change(multiple ? (Array.isArray(value) ? checked ? value.filter((item) => item !== choice) : [...value, choice] : [choice]) : choice)
+                  saveAnswer(id)
+                }}
+              />
+              <span>{choice}</span>
+            </label>
+          )
+        })}
+      </div>
+    </>
   )
-}
-  const visibleNumbers = getVisibleQuestionNumbers()
-  const currentIdx = visibleNumbers.indexOf(currentQuestion)
-  const prevQuestionNumber = currentIdx > 0 ? visibleNumbers[currentIdx - 1] : null
-  const prevQuestionTitle = prevQuestionNumber ? getQuestionTitle(prevQuestionNumber) : ""
-  const prevQuestionPreview = prevQuestionNumber ? getQuestionPreview(prevQuestionNumber) : []
+
+  const locationQuestion = (id: "location" | "origin", text: string): QuestionnaireQuestion => {
+    const value = id === "location" ? questionnaireLocation : questionnaireOrigin
+    const setValue = id === "location" ? setQuestionnaireLocation : setQuestionnaireOrigin
+    const state = nigeriaLocations.find((item) => item.state === value.state)
+    return {
+      id,
+      text,
+      complete: !!value.state.trim() && !!value.localGovernment.trim(),
+      content: (
+        <div className="questionnaire-selects">
+          <label>
+            State
+            <select value={value.state} onChange={(event) => {
+              setValue({ state: event.target.value, localGovernment: "" })
+              saveAnswer(id)
+            }}>
+              <option value="">Select state</option>
+              {nigeriaLocations.map((item) => <option key={item.state} value={item.state}>{item.state}</option>)}
+            </select>
+          </label>
+          <label>
+            Local government
+            <select value={value.localGovernment} disabled={!state} onChange={(event) => {
+              setValue({ ...value, localGovernment: event.target.value })
+              saveAnswer(id)
+            }}>
+              <option value="">{state ? "Select local government" : "Select state first"}</option>
+              {state?.lgas.map((lga) => <option key={lga} value={lga}>{lga}</option>)}
+            </select>
+          </label>
+        </div>
+      ),
+    }
+  }
+  const choiceQuestion = (
+    id: string,
+    text: string,
+    choices: string[],
+    value: string | string[],
+    change: (value: string | string[]) => void,
+    multiple = false,
+  ): QuestionnaireQuestion => ({
+    id, text,
+    complete: Array.isArray(value) ? value.length > 0 && value.every((item) => choices.includes(item)) : choices.includes(value),
+    content: options(id, choices, value, change, multiple),
+  })
+  const singleChoiceQuestion = (
+    id: string, text: string, choices: string[], value: string, change: (value: string) => void,
+  ) => choiceQuestion(id, text, choices, value, (next) => {
+    if (typeof next === "string") change(next)
+  })
+
+  const additional = (start: number, end: number) =>
+    ADDITIONAL_QUESTIONNAIRE_QUESTIONS.slice(start, end)
+      .filter((question) => {
+        if (!question.showWhen) return true
+        const answer = questionnaireAdditionalAnswers[question.showWhen.questionId]
+        return typeof answer === "string" && question.showWhen.values.includes(answer)
+      })
+      .map((question) => choiceQuestion(
+        question.id,
+        question.text,
+        question.options,
+        questionnaireAdditionalAnswers[question.id] ?? (question.multiple ? [] : ""),
+        (value) => {
+          const answers = { ...questionnaireAdditionalAnswers, [question.id]: value }
+          for (const dependent of ADDITIONAL_QUESTIONNAIRE_QUESTIONS) {
+            if (dependent.showWhen?.questionId === question.id &&
+              (typeof value !== "string" || !dependent.showWhen.values.includes(value))) {
+              delete answers[dependent.id]
+            }
+          }
+          setQuestionnaireAdditionalAnswers(answers)
+        },
+        question.multiple === true,
+      ))
+
+  const sections: QuestionnaireSection[] = [
+    { title: "Location and roots", questions: [
+      locationQuestion("location", "Where are you located?"),
+      locationQuestion("origin", "What is your state of origin?"),
+    ] },
+    { title: "Faith", questions: [
+      singleChoiceQuestion("religion", "What is your religion?", ["Christianity", "Islam", "Traditional", "All in one", "None"], questionnaireReligion, setQuestionnaireReligion),
+      singleChoiceQuestion("partner-religion", "Do you have a strong preference for a partner's religion?", ["Yes", "No", "I’m Indifferent"], partnerReligionPreference, (value) => {
+        setPartnerReligionPreference(value)
+        if (value !== "Yes") setPreferredPartnerReligion("")
+      }),
+      ...(partnerReligionPreference === "Yes" ? [
+        singleChoiceQuestion("preferred-religion", "What is the strong preference you are looking for?", ["Christianity", "Islam", "Traditional"], preferredPartnerReligion, setPreferredPartnerReligion),
+      ] : []),
+    ] },
+    { title: "Age and family", questions: [
+      singleChoiceQuestion("partner-age", "What is the preferred age range you are looking for in a partner?", ["27-32", "33-38", "38+", "I am indifferent"], preferredPartnerAgeRange, setPreferredPartnerAgeRange),
+      ...additional(0, 4),
+    ] },
+    { title: "Looks and height", questions: additional(4, 12) },
+    { title: "Relationship style", questions: additional(12, 17) },
+    { title: "Money and expectations", questions: additional(17, 20) },
+  ]
+
+  const handleLater = async () => {
+    setLastSavedAt(new Date().toISOString())
+    if (!preserveCompletionIfUnchanged || !initialQuestionnaire.current.complete || initialQuestionnaire.current.snapshot !== snapshot) {
+      setQuestionnaireComplete(false)
+    }
+    try {
+      await queueSave("dashboard")
+      onLater()
+    } catch {
+      // The save status explains the failure and keeps the user on this screen.
+    }
+  }
+
+  const handleReview = async () => {
+    if (sections.some((section) => section.questions.some((question) => !question.complete))) return
+    try {
+      await queueSave("questionnaire")
+      setQuestionnaireShowSummary(true)
+    } catch {
+      // The save status explains the failure and keeps the user on this screen.
+    }
+  }
 
   return (
     <>
-      <DashboardScreen onSignOut={onSignOut} />
-      <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#49626b]/60 px-3 py-4 sm:px-6">
-        <section
-          className="relative flex max-h-[calc(100vh-2rem)] min-h-[min(650px,calc(100vh-2rem))] w-full max-w-[906px] flex-col overflow-y-auto rounded-[20px] bg-white px-4 py-6 text-[#183d4d] shadow-[0_18px_50px_rgba(25,47,54,0.2)] sm:px-8 sm:py-9"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="questionnaire-title"
-        >
-          {prevQuestionNumber && (
-            <div className="absolute left-3 top-4 z-50">
-              <div className="relative group">
-                <button
-                  type="button"
-                  onClick={goToPrevious}
-                  aria-label="Back"
-                  className="inline-flex items-center justify-center rounded-full p-2 text-[#1c4050] hover:bg-[#eef6f6] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#147b86]"
-                >
-                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M15 18l-6-6 6-6" />
-                  </svg>
-                </button>
-
-                <div
-                  role="tooltip"
-                  className="pointer-events-none absolute left-full ml-3 top-1/2 -translate-y-1/2 w-48 rounded-md border bg-white px-3 py-2 text-sm text-[#1c4050] shadow-md opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200"
-                >
-                  <div className="font-semibold">{prevQuestionTitle}</div>
-                  {prevQuestionPreview.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {prevQuestionPreview.slice(0, 6).map((opt) => (
-                        <span
-                          key={opt}
-                          className="inline-block rounded px-2 py-0.5 text-xs bg-[#f1f6f7] text-[#1c4050] border border-[#e6f0f0] shadow-sm"
-                        >
-                          {opt}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          <header className="text-center">
-            <h1 id="questionnaire-title" className="text-[25px] font-bold tracking-[-0.03em] sm:text-[28px]">
-              My Questionnaire
-            </h1>
-            <p className="mt-1 text-[13px] font-semibold text-[#7892a0]">
-              You, Your Values and Your Prospective Partner
-            </p>
-          </header>
-
-          <div className="mt-9 grid grid-cols-2 items-center gap-2 rounded-[14px] border border-[#70b3b7] px-3 py-3 text-center text-[11px] font-semibold text-[#7892a0] sm:mt-10 sm:grid-cols-[112px_1fr_180px_1.5fr] sm:gap-4">
-            <span className="rounded-full bg-[#f1f6f7] px-3 py-1 text-[#147b86]">
-              Q{String(currentQuestion).padStart(2, "0")}
-            </span>
-            <span className="col-span-1 text-left sm:text-center">
-              Section 1 · About You
-            </span>
-            <div
-              className="col-span-2 h-[9px] overflow-hidden rounded-full bg-[#dce8eb] sm:col-span-1"
-              role="progressbar"
-              aria-label="Questionnaire progress"
-              aria-valuemin={0}
-              aria-valuemax={totalQuestions}
-              aria-valuenow={currentQuestion}
-            >
-              <div
-                className="h-full rounded-full bg-[#147b86] transition-[width] duration-500"
-                style={{ width: `${(currentQuestion / Math.max(1, totalQuestions)) * 100}%` }}
-              />
-            </div>
-            <span className="col-span-2 sm:col-span-1 sm:text-right">
-              Question {currentQuestion} of {totalQuestions} · Your progress can be saved and resumed later.
-            </span>
-          </div>
-
-          <main className="mx-auto mt-12 w-full max-w-[742px] sm:mt-20">
-            <h2 className="text-[20px] font-bold tracking-[-0.02em] sm:text-[22px]">
-              {currentAdditionalQuestion
-                ? currentAdditionalQuestion.text
-                : currentQuestion === 1
-                  ? "Where are you located?"
-                  : currentQuestion === 2
-                    ? "What is your state of Origin?"
-                    : currentQuestion === 3
-                      ? "What is your religion?"
-                      : currentQuestion === 4
-                        ? "Do you have a strong preference for a partner's religion?"
-                        : needsPreferredReligion && currentQuestion === 5
-                          ? "What is the strong preference you are looking for?"
-                          : "What is the preferred age range you are looking for in a partner?"}
-            </h2>
-
-            {currentQuestion < 3 ? (
-              <div className="mt-9 grid gap-5 sm:grid-cols-2 sm:gap-6">
-                <label className="block text-[13px] font-bold">
-                  State
-                  <select
-                    value={
-                      currentQuestion === 1
-                        ? questionnaireLocation.state
-                        : questionnaireOrigin.state
-                    }
-                    onChange={(event) => {
-                      if (currentQuestion === 1) {
-                        setQuestionnaireLocation({
-                          state: event.target.value,
-                          localGovernment: "",
-                        })
-                      } else {
-                        setQuestionnaireOrigin({
-                          state: event.target.value,
-                          localGovernment: "",
-                        })
-                      }
-                    }}
-                    className="mt-2 h-[50px] w-full rounded-[11px] border border-[#d0dfe4] bg-white px-4 text-[13px] font-normal text-[#21495a] outline-none focus:border-[#147b86] focus:ring-2 focus:ring-[#147b86]/15"
-                  >
-                    <option value="">Select state</option>
-                    {nigeriaLocations.map((location) => (
-                      <option key={location.state} value={location.state}>
-                        {location.state === "Federal Capital Territory" ? "FCT (Federal Capital Territory)" : location.state}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block text-[13px] font-bold">
-                  Local Government
-                  <select
-                    value={
-                      currentQuestion === 1
-                        ? questionnaireLocation.localGovernment
-                        : questionnaireOrigin.localGovernment
-                    }
-                    onChange={(event) => {
-                      if (currentQuestion === 1) {
-                        setQuestionnaireLocation({
-                          ...questionnaireLocation,
-                          localGovernment: event.target.value,
-                        })
-                      } else {
-                        updateOrigin("localGovernment", event.target.value)
-                      }
-                    }}
-                    disabled={
-                      currentQuestion === 1
-                        ? !selectedLocationState
-                        : !selectedOriginState
-                    }
-                    className="mt-2 h-[50px] w-full rounded-[11px] border border-[#d0dfe4] bg-white px-4 text-[13px] font-normal text-[#21495a] outline-none placeholder:text-[#8da4af] focus:border-[#147b86] focus:ring-2 focus:ring-[#147b86]/15"
-                  >
-                    <option value="">
-                      {(currentQuestion === 1 ? selectedLocationState : selectedOriginState)
-                        ? "Select local government"
-                        : "Select state first"}
-                    </option>
-                    {(currentQuestion === 1 ? selectedLocationState : selectedOriginState)?.lgas.map((localGovernment) => (
-                      <option key={localGovernment} value={localGovernment}>
-                        {localGovernment}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            ) : currentQuestion === 3 ? (
-              <fieldset className="mt-8">
-                <legend className="sr-only">Religion</legend>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {[
-                    "Christianity",
-                    "Islam",
-                    "Traditional",
-                    "All in one",
-                    "None",
-                  ].map((religion) => (
-                    <label
-                      key={religion}
-                      className={[
-                        "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
-                        questionnaireReligion === religion
-                          ? "border-[#2D7D7A] bg-[#2D7D7A]/[0.05] text-[#1A3C40]"
-                          : "border-[#C8D8DA] bg-white text-[#1A3C40] hover:border-[#2D7D7A]",
-                      ].join(" ")}
-                    >
-                      <input
-                        type="radio"
-                        name="questionnaire-religion"
-                        value={religion}
-                        checked={questionnaireReligion === religion}
-                        onChange={() => setQuestionnaireReligion(religion)}
-                        className="h-5 w-5 shrink-0 accent-[#2D7D7A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
-                      />
-                      <span>{religion}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : currentQuestion === 4 ? (
-              <fieldset className="mt-8">
-                <legend className="sr-only">
-                  Do you have a strong preference for a partner's religion?
-                </legend>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {["Yes", "No", "I’m Indifferent"].map((preference) => (
-                    <label
-                      key={preference}
-                      className={[
-                        "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
-                        partnerReligionPreference === preference
-                          ? "border-[#2D7D7A] bg-[#2D7D7A]/[0.05] text-[#1A3C40]"
-                          : "border-[#C8D8DA] bg-white text-[#1A3C40] hover:border-[#2D7D7A]",
-                      ].join(" ")}
-                    >
-                      <input
-                        type="radio"
-                        name="partner-religion-preference"
-                        value={preference}
-                        checked={partnerReligionPreference === preference}
-                        onChange={() => {
-                          setPartnerReligionPreference(preference)
-                          if (preference !== "Yes") {
-                            setPreferredPartnerReligion("")
-                            setQuestionnaireCurrentQuestion(4)
-                          } else if (
-                            partnerReligionPreference !== "Yes" &&
-                            currentQuestion > 4
-                          ) {
-                            setQuestionnaireCurrentQuestion(4)
-                          }
-                        }}
-                        className="h-5 w-5 shrink-0 accent-[#2D7D7A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
-                      />
-                      <span>{preference}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : needsPreferredReligion && currentQuestion === 5 ? (
-              <fieldset className="mt-8">
-                <legend className="sr-only">
-                  What is the strong preference you are looking for?
-                </legend>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {["Christianity", "Islam", "Traditional"].map((religion) => (
-                    <label
-                      key={religion}
-                      className={[
-                        "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
-                        preferredPartnerReligion === religion
-                          ? "border-[#2D7D7A] bg-[#2D7D7A]/[0.05] text-[#1A3C40]"
-                          : "border-[#C8D8DA] bg-white text-[#1A3C40] hover:border-[#2D7D7A]",
-                      ].join(" ")}
-                    >
-                      <input
-                        type="radio"
-                        name="preferred-partner-religion"
-                        value={religion}
-                        checked={preferredPartnerReligion === religion}
-                        onChange={() => setPreferredPartnerReligion(religion)}
-                        className="h-5 w-5 shrink-0 accent-[#2D7D7A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
-                      />
-                      <span>{religion}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : currentQuestion === ageRangeQuestion ? (
-              <fieldset className="mt-8">
-                <legend className="sr-only">
-                  Preferred age range for a partner
-                </legend>
-                <p className="mb-4 text-sm text-[#7892a0]">We only match you with partners within your selected age range, unless you are indifferent.</p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {["27-32", "33-38", "38+", "I am indifferent"].map(
-                    (ageRange) => (
-                      <label
-                        key={ageRange}
-                        className={[
-                          "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
-                          preferredPartnerAgeRange === ageRange
-                            ? "border-[#2D7D7A] bg-[#2D7D7A]/[0.05] text-[#1A3C40]"
-                            : "border-[#C8D8DA] bg-white text-[#1A3C40] hover:border-[#2D7D7A]",
-                        ].join(" ")}
-                      >
-                        <input
-                          type="radio"
-                          name="preferred-partner-age-range"
-                          value={ageRange}
-                          checked={preferredPartnerAgeRange === ageRange}
-                          onChange={() => setPreferredPartnerAgeRange(ageRange)}
-                          className="h-5 w-5 shrink-0 accent-[#2D7D7A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
-                        />
-                        <span>{ageRange}</span>
-                      </label>
-                    ),
-                  )}
-                </div>
-              </fieldset>
-            ) : currentAdditionalQuestion ? (
-              <fieldset className="mt-8">
-                <legend className="sr-only">
-                  {currentAdditionalQuestion.text}
-                </legend>
-                {["childrenCount", "partnerChildren", "partnerChildrenMaximum", "moreChildren"].includes(currentAdditionalQuestion.id) && (
-                  <p className="mb-4 text-sm text-[#7892a0]">
-                    We use both partners’ answers about children to determine whether you can be matched.
-                  </p>
-                )}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {currentAdditionalQuestion.options.map((option) => {
-                    const selected = currentAdditionalQuestion.multiple
-                      ? Array.isArray(currentAdditionalAnswer) &&
-                        currentAdditionalAnswer.includes(option)
-                      : currentAdditionalAnswer === option
-
-                    return (
-                      <label
-                        key={option}
-                        className={[
-                          "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 text-sm transition-colors",
-                          selected
-                            ? "border-[#2D7D7A] bg-[#2D7D7A]/[0.05] text-[#1A3C40]"
-                            : "border-[#C8D8DA] bg-white text-[#1A3C40] hover:border-[#2D7D7A]",
-                        ].join(" ")}
-                      >
-                        <input
-                          type={currentAdditionalQuestion.multiple ? "checkbox" : "radio"}
-                          name={`questionnaire-${currentAdditionalQuestion.id}`}
-                          value={option}
-                          checked={selected}
-                          onChange={() => {
-                            const previousAnswer = questionnaireAdditionalAnswers[currentAdditionalQuestion.id]
-                            const nextAnswer = currentAdditionalQuestion.multiple
-                              ? Array.isArray(previousAnswer)
-                                ? previousAnswer.includes(option)
-                                  ? previousAnswer.filter((answer) => answer !== option)
-                                  : [...previousAnswer, option]
-                                : [option]
-                              : option
-                            setQuestionnaireAdditionalAnswers({
-                              ...questionnaireAdditionalAnswers,
-                              [currentAdditionalQuestion.id]: nextAnswer,
-                            })
-                          }}
-                          className="h-5 w-5 shrink-0 accent-[#2D7D7A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
-                        />
-                        <span>{option}</span>
-                      </label>
-                    )
-                  })}
-                </div>
-              </fieldset>
-            ) : null}
-          </main>
-
-          <footer className="mt-auto flex flex-col justify-center gap-3 pt-16 sm:flex-row sm:gap-3">
-            <button
-              type="button"
-              onClick={handleDoItLater}
-              className="h-12 w-full rounded-[12px] border-2 border-[#147b86] px-8 text-[14px] font-bold text-[#147b86] transition-colors hover:bg-[#eefafa] sm:w-[156px]"
-            >
-              Do It Later
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePrimaryAction}
-              disabled={isPrimaryDisabled}
-              className="h-12 w-full rounded-[12px] bg-[#147b86] px-8 text-[14px] font-bold text-white transition-colors hover:bg-[#106b73] disabled:cursor-not-allowed disabled:opacity-50 sm:w-[194px]"
-            >
-              {currentQuestion < totalQuestions ? "Save and Continue" : "Save and Finish"}
-            </button>
-          </footer>
-        </section>
-      </div>
-
+      <QuestionnairePage
+        firstName={firstName}
+        planName={selectedPlan?.name}
+        sections={sections}
+        saveStatus={saveStatus}
+        onReview={() => void handleReview()}
+        onLater={() => void handleLater()}
+        onSignOut={onSignOut}
+      />
       {questionnaireShowSummary && (
         <SummaryModal
-          visible={questionnaireShowSummary}
+          visible
           onClose={() => setQuestionnaireShowSummary(false)}
           onFinalize={async () => {
-          setQuestionnaireComplete(true)
-          setQuestionnaireShowSummary(false)
-          setQuestionnaireShowLockedModal(false)
-          try {
-            await saveProgress({ resumeScreen: "selfie" })
-          } catch (e) {
-            console.error("saveProgress (finalize) failed:", e)
-          }
-          onComplete()
-        }}
-        />
-      )}
-
-      {questionnaireShowLockedModal && (
-        <LockedModal
-          until={lockedUntil}
-          onOk={() => {
+            setQuestionnaireComplete(true)
+            setQuestionnaireShowSummary(false)
             setQuestionnaireShowLockedModal(false)
-            onLater()
+            try {
+              await saveProgress({ resumeScreen: "selfie", requireSuccess: true })
+              onComplete()
+            } catch (error) {
+              console.error("Questionnaire finalization failed:", error)
+              setQuestionnaireShowSummary(true)
+              window.alert("We couldn't save your progress. Please try again.")
+            }
           }}
         />
+      )}
+      {questionnaireShowLockedModal && (
+        <LockedModal until={lockedUntil} onOk={() => {
+          setQuestionnaireShowLockedModal(false)
+          onLater()
+        }} />
       )}
     </>
   )
@@ -3974,27 +4003,63 @@ function QuestionnaireScreen({
 const PAYMENT_PLAN_AMOUNTS: Record<string, number> = {
   "Premium Plan": 10000,
   "Exclusive Plan": 20000,
+  "Diaspora Plan": 30000,
 }
+const isPaymentPlanName = (value: unknown): value is string =>
+  typeof value === "string" && Object.hasOwn(PAYMENT_PLAN_AMOUNTS, value)
 
 const PREMIUM_PLAN_FEATURES = [
-  "Get connected to community members who are a value-fit.",
-  "Free Soft Date Venue Recommendations",
+  "Get connected to community members who are a value-fit in Nigeria.",
+  "Free Dating & Relationship Tips.",
 ]
 
 const EXCLUSIVE_PLAN_FEATURES = [
-  "Get connected to community members who are a value-fit.",
-  "One Optional 1-2-1 monthly sessions booking with a community guide to get support on relationship and life issues.",
-  "Free Soft Date Venue Recommendations",
-  "Automatic membership to our professional Networking community- Convein for online and physical events.",
-  "Access to invite-only dinner and red carpet events on Convein.",
+  "Get connected to community members who are a value-fit in Nigeria.",
+  "Optional monthly sessions with a relationship consultant for support on relationship and life issues.",
+  "Free Dating & Relationship Tips.",
+  "Automatic membership in Convein, our professional networking community, for online and physical events.",
+  "Access to invite-only dinners and red carpet events on Convein.",
+]
+
+const DIASPORA_PLAN_FEATURES = [
+  "Get connected to community members who are a value-fit in Nigeria and abroad.",
+  "Optional monthly sessions with a relationship consultant for support on relationship and life issues.",
+  "Free Dating & Relationship Tips.",
+  "Automatic membership in Convein, our professional networking community, for online and physical events.",
+  "Access to invite-only dinners and red carpet events on Convein.",
 ]
 
 type PaymentPlan = {
   id: string
   name: string
   price: string
+  description: string
   features: string[]
 }
+
+const PAYMENT_PLANS: PaymentPlan[] = [
+  {
+    id: "premium",
+    name: "Premium Plan",
+    price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
+    description: "Connections with value-fit members in Nigeria, plus free dating and relationship tips.",
+    features: PREMIUM_PLAN_FEATURES,
+  },
+  {
+    id: "exclusive",
+    name: "Exclusive Plan",
+    price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
+    description: "Everything in Premium, plus monthly consultant sessions, community events and invite-only dinners.",
+    features: EXCLUSIVE_PLAN_FEATURES,
+  },
+  {
+    id: "diaspora",
+    name: "Diaspora Plan",
+    price: formatNaira(PAYMENT_PLAN_AMOUNTS["Diaspora Plan"]),
+    description: "Everything in Exclusive, with connections in Nigeria and abroad.",
+    features: DIASPORA_PLAN_FEATURES,
+  },
+]
 
 function PaymentPlanCard({
   plan,
@@ -4011,67 +4076,221 @@ function PaymentPlanCard({
       aria-pressed={selected}
       onClick={onSelect}
       className={[
-        'group relative flex h-full min-h-0 flex-col overflow-hidden rounded-[16px] border p-4 text-left transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_16px_32px_rgba(20,80,90,0.13)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86] sm:min-h-[340px] sm:rounded-[18px] sm:p-5',
+        "group flex w-full flex-col rounded-[13px] border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6fcabe]",
         selected
-          ? 'border-[#147b86] bg-gradient-to-br from-[#f0fbfa] via-white to-[#e8f5f4] shadow-[0_0_0_2px_#147b86,0_12px_28px_rgba(20,123,134,0.14)]'
-          : 'border-[#d5e3e6] bg-white hover:border-[#78b5b8]',
+          ? "border-[#62c6b8] bg-[#102722] shadow-[0_0_0_1px_#62c6b8]"
+          : "border-[#183a34] bg-[#0f211e] hover:border-[#386a60]",
       ].join(' ')}
     >
-      <span className="mb-3 flex items-start justify-between gap-2 sm:mb-4">
-        <span className="text-[18px] font-bold leading-tight tracking-[-0.03em] text-[#1c4050] sm:text-[21px]">
-          {plan.name}
-        </span>
-        {selected && (
-          <span className="shrink-0 rounded-full bg-[#147b86] px-2.5 py-1 text-[10px] font-bold text-white">
-            Selected
+      <span className="flex w-full items-start justify-between gap-3">
+        <span className="flex min-w-0 items-start gap-3">
+          <span aria-hidden="true" className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-[#70cfc3]" : "border-[#53635f]"}`}>
+            {selected && <span className="h-2 w-2 rounded-full bg-[#70cfc3]" />}
           </span>
-        )}
+          <span className="min-w-0">
+            <span className="block font-serif text-lg leading-tight text-[#e2eeea]">{plan.name}</span>
+            <span className="mt-1 block text-sm leading-relaxed text-[#9bb5ad]">{plan.description}</span>
+          </span>
+        </span>
+        <span className="shrink-0 text-right">
+          <span className="block font-serif text-lg leading-tight text-[#70cfc3]">{plan.price}</span>
+          <span className="block text-[13px] text-[#9bb5ad]">per year</span>
+        </span>
       </span>
-      <span className="text-[13px] font-medium text-[#7892a0]">
-        Annual membership
-      </span>
-      <span className="mt-1 text-[26px] font-bold tracking-[-0.04em] text-[#087d83] sm:text-[28px]">
-        {plan.price}
-      </span>
-      <ul className="mt-4 space-y-2.5 text-[12px] leading-[1.45] text-[#315b68] sm:mt-5 sm:space-y-3 sm:text-[14px] sm:leading-[1.55]">
-        {plan.features.map((feature) => {
-          const conveinMatch = feature.includes("Convein")
-          const content = conveinMatch
-            ? feature.split("Convein").map((part, index, arr) =>
-                index === arr.length - 1
-                  ? part
-                  : (
-                    <React.Fragment key={`${part}-${index}`}>
-                      {part}
-                      <strong style={{ fontWeight: 800 }}>Convein</strong>
-                    </React.Fragment>
-                  ),
-              )
-            : feature
-
-          return (
+      {selected && (
+        <ul className="mt-3 space-y-2 pl-7 text-sm leading-relaxed text-[#d3e2dd]">
+          {plan.features.map((feature) => (
             <li key={feature} className="flex items-start gap-2">
-              <span
-                className="mt-[0.55rem] h-1.5 w-1.5 shrink-0 rounded-full bg-[#16818a]"
-                aria-hidden="true"
-              />
-              <span
-                className={
-                  feature.startsWith("Get connected")
-                    ? "font-bold text-[#1c4050]"
-                    : ""
-                }
-              >
-                {content}
-              </span>
+              <span className="shrink-0 font-bold text-[#70cfc3]" aria-hidden="true">✓</span>
+              <span>{feature}</span>
             </li>
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
     </button>
   )
 }
 
+function PaymentProgress({ activeStep = 1 }: { activeStep?: number }) {
+  const steps = ["Account created", "Membership and payment", "Values questionnaire", "Identity verification"]
+  return (
+    <div className="mx-auto mt-4 w-full max-w-[1000px] px-5 sm:px-8">
+      <div className="grid grid-cols-4 gap-1">
+        {steps.map((step, index) => (
+          <div key={step} className={`h-[5px] rounded-full ${index <= activeStep ? "bg-[#65c7bb]" : "bg-[#203c36]"}`} />
+        ))}
+      </div>
+      <div className="mt-1 grid grid-cols-4 gap-2 text-[13px] leading-snug text-[#91aaa2]">
+        {steps.map((step, index) => (
+          <span key={step} className={index === activeStep ? "font-bold text-[#70cfc3]" : ""}>{step}</span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function PaymentFlowHeader({
+  firstName,
+  surname,
+  onSignOut,
+}: {
+  firstName: string
+  surname: string
+  onSignOut: () => void
+}) {
+  return (
+    <>
+      <header className="border-b border-[#17332e] bg-[#081512]">
+        <div className="mx-auto flex min-h-16 w-full max-w-[1000px] items-center justify-between gap-3 px-5 py-2 sm:px-8">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <LogoIcon className="h-7 w-5 object-contain" />
+            <LogoLabel className="h-auto w-[70px]" />
+          </div>
+          <div className="flex min-w-0 items-center gap-2 text-sm text-[#c2d3ce] sm:gap-4">
+            <ThemeToggle />
+            <span className="truncate" title={[firstName, surname].filter(Boolean).join(", ")}>{[firstName, surname].filter(Boolean).join(", ")}</span>
+            <button type="button" onClick={onSignOut} className="shrink-0 underline underline-offset-2 hover:text-[#70cfc3]">Sign out</button>
+          </div>
+        </div>
+      </header>
+      <PaymentProgress />
+    </>
+  )
+}
+
+function PaymentPlanSelection({
+  firstName,
+  surname,
+  plans,
+  selectedPlan,
+  onSelect,
+  onContinue,
+  onSignOut,
+}: {
+  firstName: string
+  surname: string
+  plans: PaymentPlan[]
+  selectedPlan: PaymentPlan
+  onSelect: (id: string) => void
+  onContinue: () => Promise<void>
+  onSignOut: () => void
+}) {
+  const [isContinuing, setIsContinuing] = useState(false)
+  const [error, setError] = useState("")
+  const expiry = new Date()
+  expiry.setFullYear(expiry.getFullYear() + 1)
+  const validUntil = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    timeZone: "Africa/Lagos",
+  }).format(expiry)
+
+  const handleContinue = async () => {
+    setError("")
+    setIsContinuing(true)
+    try {
+      await onContinue()
+    } catch (continueError) {
+      console.error("Could not save membership plan:", continueError)
+      setError("We couldn't save your plan. Please try again.")
+    } finally {
+      setIsContinuing(false)
+    }
+  }
+
+  return (
+    <div className="payment-theme min-h-screen bg-[#071411] text-[#e2eeea]">
+      <PaymentFlowHeader firstName={firstName} surname={surname} onSignOut={onSignOut} />
+      <main className="mx-auto w-full max-w-[1000px] px-5 pb-10 pt-7 sm:px-8 sm:pt-8">
+        <h1 className="font-serif text-[32px] leading-tight tracking-[-0.035em] text-[#70cfc3] sm:text-[36px]">Choose your plan</h1>
+        <p className="mt-2 text-base leading-relaxed text-[#aec1bb]">
+          Your account is ready. Pick a membership plan and pay to continue to your questionnaire.
+        </p>
+
+        <div className="mt-5 grid items-start gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(250px,0.85fr)] lg:gap-8">
+          <div className="space-y-5">
+            <section aria-labelledby="membership-plan-heading">
+              <h2 id="membership-plan-heading" className="mb-2 font-serif text-xl text-[#e2eeea]">Membership plan</h2>
+              <div className="space-y-2.5">
+                {plans.map((plan) => (
+                  <PaymentPlanCard
+                    key={plan.id}
+                    plan={plan}
+                    selected={plan.id === selectedPlan.id}
+                    onSelect={() => onSelect(plan.id)}
+                  />
+                ))}
+              </div>
+            </section>
+
+            <section aria-labelledby="payment-method-heading">
+              <h2 id="payment-method-heading" className="mb-2 font-serif text-xl text-[#e2eeea]">Payment method</h2>
+              <div className="space-y-2">
+                {[
+                  { id: "card" as const, title: "Card", description: "Debit or credit card, local or international." },
+                  { id: "bank-transfer" as const, title: "Bank transfer", description: "Pay from your bank app." },
+                ].map((method) => (
+                  <div
+                    key={method.id}
+                    className={`flex items-center gap-3 rounded-[12px] border p-3 ${method.id === "card" ? "border-[#62c6b8] bg-[#102722]" : "border-[#183a34] bg-[#0f211e]"}`}
+                  >
+                    <span aria-hidden="true" className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${method.id === "card" ? "border-[#70cfc3]" : "border-[#53635f]"}`}>
+                      {method.id === "card" && <span className="h-2 w-2 rounded-full bg-[#70cfc3]" />}
+                    </span>
+                    <div>
+                      <p className="font-serif text-base text-[#e2eeea]">{method.title}</p>
+                      <p className="mt-0.5 text-sm leading-relaxed text-[#9bb5ad]">{method.description}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-[13px] leading-relaxed text-[#91aaa2]">Choose your payment method on Paystack's secure checkout page.</p>
+            </section>
+
+            <section aria-labelledby="vip-code-heading">
+              <h2 id="vip-code-heading" className="mb-2 font-serif text-xl text-[#e2eeea]">Invite or VIP code</h2>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  disabled
+                  aria-label="Invite or VIP code"
+                  placeholder="Coming soon"
+                  className="h-11 min-w-0 flex-1 rounded-[8px] border border-[#1b3b34] bg-[#091814] px-3 text-base text-[#9bb5ad] placeholder:text-[#668078] disabled:cursor-not-allowed"
+                />
+                <button type="button" disabled className="h-11 rounded-full border border-[#315b52] px-4 text-sm font-bold text-[#77978f] disabled:cursor-not-allowed">Apply</button>
+              </div>
+              <p className="mt-1.5 text-[13px] text-[#91aaa2]">Code redemption is not available yet.</p>
+            </section>
+          </div>
+
+          <aside className="rounded-[14px] border border-[#1b3b34] bg-[#10231f] p-4 lg:sticky lg:top-6">
+            <h2 className="font-serif text-xl text-[#e2eeea]">Order summary</h2>
+            <div className="mt-3 space-y-2 border-t border-[#1b3b34] pt-3 text-sm">
+              <div className="flex justify-between gap-3 text-[#a9c0b9]"><span>Plan</span><span className="text-right text-[#e2eeea]">{selectedPlan.name}</span></div>
+              <div className="flex justify-between gap-3 border-t border-[#1b3b34] pt-2 text-[#a9c0b9]"><span>Billing</span><span className="text-[#e2eeea]">Yearly</span></div>
+              <div className="flex justify-between gap-3 border-t border-[#1b3b34] pt-2 text-[#a9c0b9]"><span>Valid until</span><span className="text-[#e2eeea]">{validUntil}</span></div>
+              <div className="flex items-center justify-between gap-3 border-t border-[#1b3b34] pt-3">
+                <span className="font-serif text-lg text-[#e2eeea]">Total</span>
+                <span className="font-serif text-xl text-[#e2eeea]">{selectedPlan.price}</span>
+              </div>
+            </div>
+            {error && <p role="alert" className="mt-3 text-sm text-[#ffaaa2]">{error}</p>}
+            <button
+              type="button"
+              onClick={() => void handleContinue()}
+              disabled={isContinuing}
+              className="mt-4 min-h-11 w-full rounded-full bg-[#70cfc3] px-4 py-2 text-sm font-bold text-[#08211c] transition hover:bg-[#8adbd1] disabled:cursor-wait disabled:opacity-60"
+            >
+              {isContinuing ? "Saving plan…" : `Continue to payment • ${selectedPlan.price}`}
+            </button>
+            <p className="mt-2 text-[13px] text-[#9bb5ad]">T&amp;Cs apply.</p>
+          </aside>
+        </div>
+      </main>
+    </div>
+  )
+}
 function PaymentOverlayScreen({
   onBack,
   onProceedToMain,
@@ -4081,23 +4300,11 @@ function PaymentOverlayScreen({
   onProceedToMain?: () => void
   onSignOut: () => void
 }) {
-  const paymentPlans = [
-    {
-      id: 'premium',
-      name: 'Premium Plan',
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
-      features: PREMIUM_PLAN_FEATURES,
-    },
-    {
-      id: 'exclusive',
-      name: 'Exclusive Plan',
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
-      features: EXCLUSIVE_PLAN_FEATURES,
-    },
-  ]
+  const paymentPlans = PAYMENT_PLANS
 
   const {
     firstName,
+    surname,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
     saveProgress,
@@ -4114,77 +4321,20 @@ function PaymentOverlayScreen({
 }, [selectedPlan])
 
   return (
-    <div className="relative min-h-screen">
-      <DashboardScreen onSignOut={onSignOut} />
-
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#49626b]/55 px-3 py-4 sm:px-4 sm:py-6">
-        <section
-          className="max-h-[calc(100dvh-2rem)] w-full max-w-[670px] overflow-y-auto rounded-[18px] bg-white px-4 py-5 shadow-[0_18px_50px_rgba(25,47,54,0.2)] sm:max-h-[calc(100vh-3rem)] sm:rounded-[20px] sm:px-8 sm:py-6 md:px-9"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="payment-plan-title"
-        >
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="min-w-0">
-              {firstName && (
-                <p className="mb-1 text-[14px] font-semibold text-[#147b86]">
-                  Hello {firstName}
-                </p>
-              )}
-              <h1
-                id="payment-plan-title"
-                className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
-              >
-                Choose your annual plan
-              </h1>
-              <p className="mt-2 max-w-[560px] text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
-                Select your preferred membership tier.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-9 self-end text-[12px] font-bold text-[#147b86] hover:text-[#0e5e67] sm:shrink-0 sm:self-auto sm:pt-1"
-            >
-              Sign Out
-            </button>
-          </div>
-
-          <p className="mt-5 text-[12px] leading-[1.55] text-[#708a99] sm:mt-10">
-            One payment covers one year. There is no automatic renewal.
-          </p>
-
-          <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2 sm:gap-4">
-            {paymentPlans.map((plan) => {
-              const selected = selectedPlan === plan.id
-              return (
-                <PaymentPlanCard
-                  key={plan.id}
-                  plan={plan}
-                  selected={selected}
-                  onSelect={() => setSelectedPlan(plan.id)}
-                />
-              )
-            })}
-          </div>
-
-          <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
-            <button
-              type="button"
-              onClick={async () => {
-              const plan = paymentPlans.find((p) => p.id === selectedPlan) ?? paymentPlans[0]
-              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
-              await saveProgress({ resumeScreen: "main-payment" })
-              onProceedToMain?.()
-            }}
-              className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
-            >
-              Proceed to Payment
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
+    <PaymentPlanSelection
+      firstName={firstName}
+      surname={surname}
+      plans={paymentPlans}
+      selectedPlan={paymentPlans.find((plan) => plan.id === selectedPlan) ?? paymentPlans[0]}
+      onSelect={setSelectedPlan}
+      onContinue={async () => {
+        const plan = paymentPlans.find((item) => item.id === selectedPlan) ?? paymentPlans[0]
+        saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+        await saveProgress({ resumeScreen: "main-payment" })
+        onProceedToMain?.()
+      }}
+      onSignOut={onSignOut}
+    />
   )
 }
 
@@ -4215,23 +4365,11 @@ function PaymentOverlayFemaleScreen({
   onProceedToMain?: () => void
   onSignOut: () => void
 }) {
-  const femalePlans = [
-    {
-      id: 'premium',
-      name: 'Premium Plan',
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
-      features: PREMIUM_PLAN_FEATURES,
-    },
-    {
-      id: 'exclusive',
-      name: 'Exclusive Plan',
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
-      features: EXCLUSIVE_PLAN_FEATURES,
-    },
-  ]
+  const femalePlans = PAYMENT_PLANS
 
   const {
     firstName,
+    surname,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
     saveProgress,
@@ -4247,75 +4385,20 @@ function PaymentOverlayFemaleScreen({
   }
 }, [selectedPlan])
   return (
-    <div className="relative min-h-screen">
-      <DashboardScreen onSignOut={onSignOut} />
-
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#49626b]/55 px-3 py-4 sm:px-4 sm:py-6">
-        <section
-          className="max-h-[calc(100dvh-2rem)] w-full max-w-[670px] overflow-y-auto rounded-[18px] bg-white px-4 py-5 shadow-[0_18px_50px_rgba(25,47,54,0.2)] sm:max-h-[calc(100vh-3rem)] sm:rounded-[20px] sm:px-8 sm:py-6 md:px-9"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="female-payment-plan-title"
-        >
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="min-w-0">
-              {firstName && (
-                <p className="mb-1 text-[14px] font-semibold text-[#147b86]">
-                  Hello {firstName}
-                </p>
-              )}
-              <h1
-                id="female-payment-plan-title"
-                className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
-              >
-                Choose your annual plan
-              </h1>
-              <p className="mt-2 max-w-[560px] text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
-                One payment covers one year. There is no automatic renewal.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-9 self-end text-[12px] font-bold text-[#147b86] hover:text-[#0e5e67] sm:shrink-0 sm:self-auto sm:pt-1"
-            >
-              Sign Out
-            </button>
-          </div>
-
-          <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2 sm:gap-4">
-            {femalePlans.map((plan) => {
-              const selected = selectedPlan === plan.id
-              return (
-                <PaymentPlanCard
-                  key={plan.id}
-                  plan={plan}
-                  selected={selected}
-                  onSelect={() => setSelectedPlan(plan.id)}
-                />
-              )
-            })}
-          </div>
-
-          <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
-            <button
-              type="button"
-              onClick={() => {
-              const plan = femalePlans.find((p) => p.id === selectedPlan) ?? femalePlans[0]
-              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
-              onProceedToMain?.() // navigate right away
-              saveProgress({ resumeScreen: "main-payment" }).catch((err) =>
-                console.error("saveProgress (proceed) failed:", err),
-              )
-            }}
-              className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
-            >
-              Proceed to Payment
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
+    <PaymentPlanSelection
+      firstName={firstName}
+      surname={surname}
+      plans={femalePlans}
+      selectedPlan={femalePlans.find((plan) => plan.id === selectedPlan) ?? femalePlans[0]}
+      onSelect={setSelectedPlan}
+      onContinue={async () => {
+        const plan = femalePlans.find((item) => item.id === selectedPlan) ?? femalePlans[0]
+        saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+        await saveProgress({ resumeScreen: "main-payment" })
+        onProceedToMain?.()
+      }}
+      onSignOut={onSignOut}
+    />
   )
 }
 
@@ -4328,23 +4411,11 @@ function Overlay27_37Screen({
   onProceedToMain?: () => void
   onSignOut: () => void
 }) {
-  const plans27To37 = [
-    {
-      id: "premium",
-      name: "Premium Plan",
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Premium Plan"]),
-      features: PREMIUM_PLAN_FEATURES,
-    },
-    {
-      id: "exclusive",
-      name: "Exclusive Plan",
-      price: formatNaira(PAYMENT_PLAN_AMOUNTS["Exclusive Plan"]),
-      features: EXCLUSIVE_PLAN_FEATURES,
-    },
-  ]
+  const plans27To37 = PAYMENT_PLANS
 
   const {
     firstName,
+    surname,
     selectedPlan: savedPlan,
     setSelectedPlan: saveSelectedPlan,
     saveProgress,
@@ -4361,77 +4432,20 @@ function Overlay27_37Screen({
 }, [selectedPlan])
 
   return (
-    <div className="relative min-h-screen">
-      <DashboardScreen onSignOut={onSignOut} />
-
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#49626b]/55 px-3 py-4 sm:px-4 sm:py-6">
-        <section
-          className="max-h-[calc(100dvh-2rem)] w-full max-w-[670px] overflow-y-auto rounded-[18px] bg-white px-4 py-5 shadow-[0_18px_50px_rgba(25,47,54,0.2)] sm:max-h-[calc(100vh-3rem)] sm:rounded-[20px] sm:px-8 sm:py-6 md:px-9"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="age-27-37-payment-title"
-        >
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="min-w-0">
-              {firstName && (
-                <p className="mb-1 text-[14px] font-semibold text-[#147b86]">
-                  Hello {firstName}
-                </p>
-              )}
-              <h1
-                id="age-27-37-payment-title"
-                className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
-              >
-                Choose your annual plan
-              </h1>
-              <p className="mt-2 text-[12px] leading-[1.55] text-[#708a99] sm:text-[13px] sm:leading-5">
-                Select your preferred membership tier.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-9 self-end text-[12px] font-bold text-[#147b86] hover:text-[#0e5e67] sm:shrink-0 sm:self-auto sm:pt-1"
-            >
-              Sign Out
-            </button>
-          </div>
-
-          <p className="mt-5 text-[12px] leading-[1.55] text-[#708a99] sm:mt-10">
-            One payment covers one year. There is no automatic renewal.
-          </p>
-
-          <div className="mt-4 grid gap-3 sm:mt-6 sm:grid-cols-2 sm:gap-4">
-            {plans27To37.map((plan) => {
-              const selected = selectedPlan === plan.id
-              return (
-                <PaymentPlanCard
-                  key={plan.id}
-                  plan={plan}
-                  selected={selected}
-                  onSelect={() => setSelectedPlan(plan.id)}
-                />
-              )
-            })}
-          </div>
-
-          <div className="sticky bottom-[-1.25rem] z-10 mt-5 flex justify-center bg-white/95 py-2 backdrop-blur-sm">
-            <button
-              type="button"
-              onClick={async () => {
-              const plan = plans27To37.find((p) => p.id === selectedPlan) ?? plans27To37[0]
-              saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
-              await saveProgress({ resumeScreen: "main-payment" })
-              onProceedToMain?.()
-            }}
-              className="h-11 w-full max-w-[260px] rounded-[10px] bg-[#147b86] px-4 text-[13px] font-bold text-white hover:bg-[#106b73] sm:h-10 sm:min-w-[190px] sm:w-auto sm:px-6"
-            >
-              Proceed to Payment
-            </button>
-          </div>
-        </section>
-      </div>
-    </div>
+    <PaymentPlanSelection
+      firstName={firstName}
+      surname={surname}
+      plans={plans27To37}
+      selectedPlan={plans27To37.find((plan) => plan.id === selectedPlan) ?? plans27To37[0]}
+      onSelect={setSelectedPlan}
+      onContinue={async () => {
+        const plan = plans27To37.find((item) => item.id === selectedPlan) ?? plans27To37[0]
+        saveSelectedPlan({ name: plan.name, amount: getPlanAmount(plan.price) })
+        await saveProgress({ resumeScreen: "main-payment" })
+        onProceedToMain?.()
+      }}
+      onSignOut={onSignOut}
+    />
   )
 }
 
@@ -4445,13 +4459,14 @@ function MainPaymentScreen({
   onSignOut: () => void
 }) {
   const [isProcessingPayment, setIsProcessingPayment] = useState(false)
+  const [refundOpen, setRefundOpen] = useState(false)
   const [paymentError, setPaymentError] = useState("")
   const [pendingCheckout, setPendingCheckout] = useState("")
   const [pendingPlanName, setPendingPlanName] = useState("")
   const [pendingAmount, setPendingAmount] = useState<number | null>(null)
-  const { firstName, selectedPlan, setSelectedPlan, saveProgress } = useProgress()
+  const { firstName, surname, selectedPlan, setSelectedPlan, saveProgress } = useProgress()
   const displayedPlanName = pendingPlanName || selectedPlan?.name
-  const plan = displayedPlanName && Object.hasOwn(PAYMENT_PLAN_AMOUNTS, displayedPlanName)
+  const plan = isPaymentPlanName(displayedPlanName)
     ? { name: displayedPlanName, amount: pendingAmount ?? PAYMENT_PLAN_AMOUNTS[displayedPlanName] }
     : null
 
@@ -4464,7 +4479,7 @@ function MainPaymentScreen({
       })
       if (error) throw error
       if (data?.status === "success") {
-        if (data.planName !== "Premium Plan" && data.planName !== "Exclusive Plan") throw new Error("Invalid verified plan")
+        if (!isPaymentPlanName(data.planName)) throw new Error("Invalid verified plan")
         if (!Number.isSafeInteger(data.amountKobo) || data.amountKobo <= 0) throw new Error("Invalid verified amount")
         setSelectedPlan({ name: data.planName, amount: data.amountKobo / 100 })
         const url = new URL(window.location.href)
@@ -4477,7 +4492,7 @@ function MainPaymentScreen({
       } else if (data?.status === "pending" && typeof data.checkoutUrl === "string") {
         const checkout = new URL(data.checkoutUrl)
         if (checkout.protocol !== "https:" || checkout.hostname !== "checkout.paystack.com") throw new Error("Invalid checkout URL")
-        if (data.planName !== "Premium Plan" && data.planName !== "Exclusive Plan") throw new Error("Invalid pending plan")
+        if (!isPaymentPlanName(data.planName)) throw new Error("Invalid pending plan")
         if (!Number.isSafeInteger(data.amountKobo) || data.amountKobo <= 0) throw new Error("Invalid pending amount")
         setPendingCheckout(data.checkoutUrl)
         setPendingPlanName(data.planName)
@@ -4513,116 +4528,100 @@ function MainPaymentScreen({
   }, [])
 
   return (
+    <>
     <div className="relative min-h-screen">
       <DashboardScreen onSignOut={onSignOut} />
 
       {isProcessingPayment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#49626b]/65 px-4 py-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#071411]/95 px-4 py-6">
           <section
-            className="flex w-full max-w-sm flex-col items-center rounded-[20px] bg-white px-8 py-10 text-center shadow-[0_18px_50px_rgba(25,47,54,0.2)]"
+            className="flex w-full max-w-sm flex-col items-center rounded-[20px] border border-[#1b3b34] bg-[#10231f] px-8 py-10 text-center shadow-[0_18px_50px_rgba(0,0,0,0.35)]"
             role="dialog"
             aria-modal="true"
             aria-labelledby="payment-processing-title"
             aria-busy="true"
           >
-            <div
-              className="mb-6 h-14 w-14 animate-spin rounded-full border-[5px] border-[#d9e9e7] border-t-[#147b86]"
-              role="status"
-              aria-label="Processing payment"
-            />
+            <div role="status" aria-label="Processing payment" className="mb-6">
+              <LogoIcon className="h-14 w-14 animate-spin" />
+            </div>
             <h2
               id="payment-processing-title"
-              className="text-xl font-bold text-[#183d4d]"
+              className="text-xl font-bold text-[#e2eeea]"
             >
               Checking your test payment
             </h2>
-            <p className="mt-2 text-sm text-[#708a99]">
+            <p className="mt-2 text-sm text-[#9bb5ad]">
               Please wait while we confirm your payment.
             </p>
           </section>
         </div>
       )}
 
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#49626b]/55 px-3 py-4 sm:px-4 sm:py-6">
+      <div
+        className="payment-theme fixed inset-0 z-40 overflow-y-auto bg-[#071411]"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="main-payment-title"
+      >
+        <PaymentFlowHeader firstName={firstName} surname={surname} onSignOut={onSignOut} />
         <section
-          className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[670px] flex-col overflow-y-auto rounded-[18px] bg-white px-4 py-5 shadow-[0_18px_50px_rgba(25,47,54,0.2)] sm:max-h-[calc(100vh-3rem)] sm:rounded-[20px] sm:px-8 sm:py-6 md:px-9"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="main-payment-title"
+          className="mx-auto flex w-full max-w-[1000px] flex-col px-5 py-7 sm:px-8 sm:py-8"
         >
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="min-w-0">
-              {firstName && (
-                <p className="mb-1 text-[14px] font-semibold text-[#147b86]">
-                  Hello {firstName}
-                </p>
-              )}
-              <h1
-                id="main-payment-title"
-                className="text-[21px] font-bold leading-[1.15] tracking-[-0.035em] text-[#183d4d] sm:text-[26px]"
-              >
-                Complete your payment
-              </h1>
-              <p className="mt-2 text-[12px] leading-5 text-[#708a99] sm:text-[13px]">
-                Paystack test mode. This is a one-time payment for one year, with no automatic renewal.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-9 self-end text-[12px] font-bold text-[#147b86] hover:text-[#0e5e67] sm:shrink-0 sm:self-auto sm:pt-1"
-            >
-              Sign Out
-            </button>
-          </div>
+          <h1 id="main-payment-title" className="font-serif text-[32px] leading-tight tracking-[-0.035em] text-[#70cfc3] sm:text-[36px]">
+            Complete your payment
+          </h1>
+          <p className="mt-2 text-base leading-relaxed text-[#aec1bb]">
+            Paystack test mode. This is a one-time payment for one year, with no automatic renewal.
+          </p>
 
-          <p className="mt-4 text-[12px] font-bold leading-[1.5] text-[#708a99] sm:mt-6">
+          <p className="mt-4 text-sm font-bold leading-[1.5] text-[#aec1bb] sm:mt-6">
             Selected plan: {plan?.name ?? "No plan selected"}
           </p>
 
-          <div className="mt-4 grid gap-3 sm:mt-5 sm:gap-5 md:grid-cols-[1fr_1.08fr]">
+          <div className="mt-4 grid items-start gap-4 sm:mt-5 sm:gap-6 md:grid-cols-[1fr_1fr]">
             <div>
-              <div className="rounded-[15px] border border-[#d9e3e7] bg-[#f5f9fa] px-4 py-4 sm:px-5">
-                <h2 className="text-[18px] font-bold text-[#1c4050]">Order summary</h2>
-                <p className="mt-3 text-[11px] font-medium text-[#7892a0]">
+              <div className="rounded-[14px] border border-[#1b3b34] bg-[#10231f] px-4 py-4 sm:px-5">
+                <h2 className="font-serif text-xl text-[#e2eeea]">Order summary</h2>
+                <p className="mt-3 text-sm font-medium text-[#9bb5ad]">
                   Annual {plan?.name ?? ""} membership
                 </p>
-                <div className="mt-5 space-y-2 sm:mt-8">
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#7892a0]">
+                <div className="mt-5 space-y-2 sm:mt-6">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-[#9bb5ad]">
                     <span>Plan amount</span>
-                    <span>{plan ? formatNaira(plan.amount) : "Select a plan"}</span>
+                    <span className="text-[#e2eeea]">{plan ? formatNaira(plan.amount) : "Select a plan"}</span>
                   </div>
-                  <div className="border-t border-[#d9e3e7] pt-3">
-                    <p className="text-[11px] text-[#7892a0]">Amount payable</p>
-                    <p className="mt-1 text-[25px] font-bold tracking-[-0.04em] text-[#087d83]">
+                  <div className="border-t border-[#1b3b34] pt-3">
+                    <p className="text-sm text-[#9bb5ad]">Amount payable</p>
+                    <p className="mt-1 font-serif text-[24px] text-[#70cfc3]">
                       {plan ? formatNaira(plan.amount) : "Select a plan"}
                     </p>
                   </div>
                 </div>
               </div>
 
-              <p className="mt-3 text-[11px] leading-5 text-[#8aa0aa] sm:mt-5">
+              <p className="mt-3 text-sm leading-relaxed text-[#91aaa2] sm:mt-5">
                 Your account email is used for the test transaction. Paystack will return you here after checkout.
               </p>
             </div>
 
-            <div className="rounded-[15px] border border-[#d9e3e7] px-4 py-4 sm:px-5">
-              <h2 className="text-[18px] font-bold text-[#1c4050]">Paystack test checkout</h2>
-              <p className="mt-2 text-[12px] leading-5 text-[#7892a0]">Use Paystack test payment details. No real payment will be taken.</p>
-              {!plan && <p role="alert" className="mt-4 text-sm text-red-700">Select a valid plan before paying.</p>}
-              {paymentError && <p role="alert" className="mt-4 text-sm text-red-700">{paymentError}</p>}
-              <button type="button" onClick={() => void checkPayment("verify", new URLSearchParams(window.location.search).get("reference") || undefined)} disabled={isProcessingPayment} className="mt-4 text-sm font-bold text-[#147b86] underline disabled:opacity-50">
+            <div className="rounded-[14px] border border-[#1b3b34] bg-[#10231f] px-4 py-4 sm:px-5">
+              <h2 className="font-serif text-xl text-[#e2eeea]">Paystack test checkout</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[#9bb5ad]">Choose your payment method on Paystack's secure checkout page. No real payment will be taken.</p>
+              <button type="button" onClick={() => setRefundOpen(true)} className="mt-3 text-sm font-bold text-[#70cfc3] underline">Refund &amp; Cancellation Policy</button>
+              {!plan && <p role="alert" className="mt-4 text-sm text-[#ffaaa2]">Select a valid plan before paying.</p>}
+              {paymentError && <p role="alert" className="mt-4 text-sm text-[#ffaaa2]">{paymentError}</p>}
+              <button type="button" onClick={() => void checkPayment("verify", new URLSearchParams(window.location.search).get("reference") || undefined)} disabled={isProcessingPayment} className="mt-4 text-sm font-bold text-[#70cfc3] underline disabled:opacity-50">
                 Check payment status
               </button>
-              {pendingCheckout && <p className="mt-2 text-xs text-[#7892a0]">A {pendingPlanName} checkout is already in progress. Pay Now will reopen it.</p>}
+              {pendingCheckout && <p className="mt-2 text-sm text-[#9bb5ad]">A {pendingPlanName} checkout is already in progress. Pay Now will reopen it.</p>}
             </div>
           </div>
 
-          <div className="sticky bottom-[-1.25rem] z-10 -mx-4 mt-7 flex flex-col-reverse justify-center gap-2 bg-white/95 px-4 py-2 backdrop-blur-sm sm:static sm:mx-0 sm:mt-14 sm:flex-row sm:gap-3 sm:bg-transparent sm:px-0 sm:py-0 sm:backdrop-blur-none">
+          <div className="mt-7 flex flex-col-reverse justify-start gap-2 sm:mt-8 sm:flex-row sm:gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="h-11 w-full rounded-[10px] border-2 border-[#147b86] px-4 text-[13px] font-bold text-[#147b86] hover:bg-[#eefafa] sm:h-10 sm:w-auto sm:min-w-[125px] sm:px-6"
+              className="min-h-11 w-full rounded-full border border-[#62c6b8] px-5 py-2 text-sm font-bold text-[#70cfc3] hover:bg-[#102722] sm:w-auto"
             >
               Back
             </button>
@@ -4630,7 +4629,7 @@ function MainPaymentScreen({
               type="button"
               onClick={() => void checkPayment("initialize")}
               disabled={isProcessingPayment || !plan}
-              className="h-11 w-full rounded-[10px] bg-[#147b86] px-4 py-3 text-[13px] font-bold text-white hover:bg-[#106b73] disabled:opacity-50 sm:h-10 sm:w-auto sm:min-w-[166px] sm:px-6"
+              className="min-h-11 w-full rounded-full bg-[#70cfc3] px-5 py-2 text-sm font-bold text-[#08211c] hover:bg-[#8adbd1] disabled:opacity-50 sm:w-auto"
             >
               Pay Now
             </button>
@@ -4638,6 +4637,8 @@ function MainPaymentScreen({
         </section>
       </div>
     </div>
+    {refundOpen && <LegalDocumentOverlay document="refund" onClose={() => setRefundOpen(false)} />}
+    </>
   )
 }
 
@@ -4743,6 +4744,261 @@ function ContinueToDashboardScreen({
 
 // ── Selfie upload screen ───────────────────────────────────────────────────
 
+type SandboxRewardSummary = {
+  invited_users: number
+  verified_users: number
+  cycle_start: string
+  exclusive_count: number
+  premium_count: number
+  level_unlocked: number
+  reward_naira: number
+}
+
+function RewardsPage() {
+  const [summary, setSummary] = useState<SandboxRewardSummary | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  const [retry, setRetry] = useState(0)
+  const [showDetails, setShowDetails] = useState(false)
+  const [targetLevel, setTargetLevel] = useState<number | null>(null)
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError("")
+    const load = async () => {
+      try {
+        const { data, error: loadError } = await supabase.rpc("get_my_sandbox_referral_rewards").single()
+        if (loadError) throw loadError
+        if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.cycle_start) ||
+            !["invited_users", "verified_users", "exclusive_count", "premium_count", "level_unlocked", "reward_naira"]
+              .every((key) => Number.isSafeInteger(data[key]) && data[key] >= 0) ||
+            data.level_unlocked < 1 || data.level_unlocked > 4) {
+          throw new Error("Invalid rewards summary")
+        }
+        if (active) setSummary(data)
+      } catch (loadError) {
+        console.error("Rewards load failed:", loadError)
+        if (active) { setSummary(null); setError("Could not load your rewards. Please try again.") }
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void load()
+    return () => { active = false }
+  }, [retry])
+
+  useEffect(() => {
+    if (!showDetails || targetLevel === null) return
+    const frame = requestAnimationFrame(() => document.getElementById(`reward-level-${targetLevel}`)?.scrollIntoView({ behavior: "smooth", block: "start" }))
+    return () => cancelAnimationFrame(frame)
+  }, [showDetails, targetLevel])
+
+  const levels = [
+    { level: 2, amount: 20000, detail: "Refer 3 friends and family to Exclusive (₦20,000/year) or 6 to Premium (₦10,000/year) within the same cycle to unlock ₦20,000." },
+    { level: 3, amount: 40000, detail: "Refer 6 friends and family to Exclusive (₦20,000/year) or 12 to Premium (₦10,000/year) within the same cycle to unlock ₦40,000." },
+    { level: 4, amount: 60000, detail: "Refer 9 friends and family to Exclusive (₦20,000/year) or 18 to Premium (₦10,000/year) within the same cycle to unlock ₦60,000. Earn an extra ₦20,000 for every additional 3 Exclusive referrals in the same cycle." },
+  ]
+  const cycleLabel = summary
+    ? new Intl.DateTimeFormat("en-NG", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${summary.cycle_start}T00:00:00Z`))
+    : ""
+  return (
+    <div className="mx-auto w-full max-w-[1050px] pb-8">
+      <header className="relative overflow-hidden rounded-t-[22px] bg-[#fbf2df] px-6 py-10 sm:px-9 sm:py-12">
+        <div aria-hidden="true" className="absolute -right-10 -top-20 h-52 w-52 rounded-full border-[28px] border-[#e5f3ed]" />
+        <div aria-hidden="true" className="absolute right-8 top-7 text-6xl text-[#d99a2b] opacity-70 sm:right-16">✦</div>
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#16838a]">More connections, more rewards</p>
+        <h1 className="relative mt-3 text-4xl font-bold tracking-[-0.04em] text-[#103e50]">Rewards</h1>
+      </header>
+      <div className="rounded-b-[22px] bg-white px-5 py-6 shadow-[0_8px_24px_rgba(27,74,72,0.05)] sm:px-8 sm:py-8">
+        <div className="flex items-center gap-4">
+          <span aria-hidden="true" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#e6f5f1] text-2xl text-[#147b86]">✦</span>
+          <h2 className="text-base font-bold text-[#103e50]">The more you invite, the more you start enjoying rewards</h2>
+        </div>
+        <p className="mt-4 rounded-xl bg-[#fff7e7] px-4 py-3 text-xs leading-5 text-[#826333]">Sandbox testing only. Verification and payments are simulated; rewards shown are estimates, not real cash or payouts.</p>
+        {loading && <p role="status" className="mt-6 text-sm text-[#7892a0]">Loading your rewards…</p>}
+        {error && <p role="alert" className="mt-6 text-sm text-red-700">{error} <button type="button" onClick={() => setRetry((value) => value + 1)} className="font-bold underline">Try again</button></p>}
+        {summary && <>
+          <div className="mt-7 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              { label: "Invited users", value: summary.invited_users.toLocaleString(), icon: "↗" },
+              { label: "Verified users", value: summary.verified_users.toLocaleString(), icon: "♧" },
+              { label: "Level unlocked", value: `Level ${summary.level_unlocked}`, icon: "★" },
+              { label: "Reward earned", value: formatNaira(summary.reward_naira), icon: "✧" },
+            ].map((item, index) => <div key={item.label} className="flex items-center gap-3 rounded-xl bg-[#f7fbfa] p-3">
+              <span aria-hidden="true" className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl ${index % 2 ? "bg-[#fff0cd] text-[#d99a2b]" : "bg-[#dff2ef] text-[#16838a]"}`}>{item.icon}</span>
+              <div><p className="text-lg font-bold text-[#103e50]">{item.value}</p><p className="text-xs text-[#7892a0]">{item.label}</p></div>
+            </div>)}
+          </div>
+          <p className="mt-3 text-xs leading-5 text-[#7892a0]">Invited and verified users are all-time totals. Level and estimated reward are for {cycleLabel}. This cycle: {summary.exclusive_count} Exclusive, {summary.premium_count} Premium.</p>
+        </>}
+        <div className="mt-10">
+          <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#16838a]">Reward levels</p>
+          <h2 className="mt-2 text-2xl font-bold tracking-[-0.03em] text-[#103e50]">Your Journey to Bigger Rewards</h2>
+          <p className="mt-2 text-sm text-[#7892a0]">Start at Level 1. Move on to the next level to start enjoying rewards.</p>
+          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+            {levels.map(({ level, amount }) => <article key={level} className="rounded-[16px] border border-[#d6e8e5] bg-[#fbfdfc] p-5">
+              <span aria-hidden="true" className={`flex h-11 w-11 items-center justify-center rounded-full text-xl ${level === 3 ? "bg-[#dff2ef] text-[#16838a]" : "bg-[#fff0cd] text-[#d99a2b]"}`}>{level === 3 ? "★" : "✧"}</span>
+              <h3 className="mt-3 text-lg font-bold text-[#103e50]">Level {level}</h3>
+              <p className="mt-1 text-sm leading-5 text-[#7892a0]">Claim {formatNaira(amount)} and more into your bank account.</p>
+              <a href={`#reward-level-${level}`} onClick={(event) => { event.preventDefault(); setShowDetails(true); setTargetLevel(level) }} className="mt-4 inline-block text-xs font-bold text-[#147b86] underline-offset-2 hover:underline">Learn more <span className="sr-only">about Level {level}</span> →</a>
+            </article>)}
+          </div>
+          <div className="mt-6 text-center">
+            <button type="button" aria-expanded={showDetails} aria-controls="reward-level-details" onClick={() => { setShowDetails((value) => !value); setTargetLevel(null) }} className="rounded-xl bg-[#dff2ef] px-7 py-3 text-sm font-bold text-[#147b86] hover:bg-[#d2ebe6]">{showDetails ? "Hide level information" : "Learn more"} <span aria-hidden="true">{showDetails ? "↑" : "↓"}</span></button>
+          </div>
+          {showDetails && <section id="reward-level-details" className="mt-8">
+            <h2 className="text-lg font-bold text-[#103e50]">Level information</h2>
+            <p className="mt-1 text-xs leading-5 text-[#7892a0]">The monthly cycle runs from the 1st to the 29th; qualifications on the 30th or 31st count in the next cycle. T&amp;Cs apply.</p>
+            <div className="mt-4 space-y-3">
+              {levels.map(({ level, detail }) => <article id={`reward-level-${level}`} key={level} className="scroll-mt-24 rounded-xl border border-[#e0ecea] bg-[#f7fbfa] p-4">
+                <h3 className="font-bold text-[#103e50]">Level {level} details</h3>
+                <p className="mt-2 text-sm leading-6 text-[#7892a0]">{detail}</p>
+              </article>)}
+            </div>
+            <p className="mt-4 text-xs leading-5 text-[#7892a0]">Each referred account must complete a sandbox NIN check and a confirmed test payment. Premium and Exclusive counts are separate; the highest level applies. No real cash can be claimed from test activity.</p>
+          </section>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+async function referralRequest(body: { action: "details" } | { action: "send"; email: string }) {
+  const { data, error } = await supabase.functions.invoke("referral", { body })
+  if (error) {
+    if (error.context instanceof Response) {
+      try {
+        const response = await error.context.json()
+        if (typeof response?.error === "string") throw new Error(response.error)
+      } catch (parseError) {
+        if (parseError instanceof Error && !(parseError instanceof SyntaxError)) throw parseError
+      }
+    }
+    throw new Error("Could not contact the invitation service. Please try again.")
+  }
+  return data
+}
+
+function ReferralPage() {
+  const [details, setDetails] = useState<{ referralId: string; inviteUrl: string } | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState("")
+  const [retry, setRetry] = useState(0)
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState("")
+  const [sending, setSending] = useState(false)
+  const [message, setMessage] = useState("")
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setLoadError("")
+    referralRequest({ action: "details" }).then((data) => {
+      if (!/^\d{3,}$/.test(data?.referralId) || typeof data?.inviteUrl !== "string") throw new Error("Invalid referral details")
+      const url = new URL(data.inviteUrl)
+      if (!["http:", "https:"].includes(url.protocol)) throw new Error("Invalid referral link")
+      if (active) setDetails({ referralId: data.referralId, inviteUrl: url.toString() })
+    }).catch((err) => {
+      console.error("Referral details failed:", err)
+      if (active) setLoadError("Could not load your referral link.")
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [retry])
+
+  const copyLink = async () => {
+    if (!details) return
+    setError("")
+    setMessage("")
+    try {
+      await navigator.clipboard.writeText(details.inviteUrl)
+      setMessage("Invite link copied.")
+    } catch (err) {
+      console.error("Copy referral link failed:", err)
+      setError("Could not copy the link. Select the link and copy it manually.")
+    }
+  }
+  const sendInvite = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setSending(true)
+    setError("")
+    setMessage("")
+    try {
+      const data = await referralRequest({ action: "send", email: email.trim() })
+      if (data?.sent !== true) throw new Error("Unexpected invitation response")
+      setEmail("")
+      setOpen(false)
+      setMessage("Invitation sent.")
+    } catch (err) {
+      console.error("Referral invitation failed:", err)
+      setError(err instanceof Error ? err.message : "Could not send your invitation.")
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-[1050px] pb-8">
+      <section className="overflow-hidden rounded-[22px] bg-[#117981] text-white">
+        <div className="relative overflow-hidden px-6 py-9 sm:px-9 sm:py-11">
+          <div aria-hidden="true" className="absolute -right-12 -top-20 h-56 w-56 rounded-full border-[30px] border-white/10" />
+          <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#c2e9e3]">A little more connection</p>
+          <h1 className="relative mt-3 text-3xl font-bold tracking-[-0.04em] sm:text-4xl">Refer a Friend</h1>
+          <p className="relative mt-3 max-w-lg text-sm leading-6 text-[#ddf3ef]">Share Courtium with your friends and family. Meaningful connections are better together.</p>
+        </div>
+        <div className="mx-1 mb-1 rounded-[18px] bg-[#f7fbfa] p-5 text-[#183d4d] sm:p-7">
+          {loading && <p role="status" className="text-sm text-[#7892a0]">Loading your referral link…</p>}
+          {loadError && <p role="alert" className="text-sm text-red-700">{loadError} <button type="button" className="font-bold underline" onClick={() => setRetry((value) => value + 1)}>Try again</button></p>}
+          {details && <>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs font-bold text-[#147b86]">Your Referral ID</span>
+              <span className="rounded-full bg-[#fff0cd] px-5 py-2 text-sm font-bold text-[#315b58]">{details.referralId}</span>
+            </div>
+            <div className="mt-6 grid gap-6 md:grid-cols-[minmax(0,1.4fr)_minmax(180px,1fr)]">
+              <div>
+                <label htmlFor="referral-link" className="block text-sm font-bold">Copy your invite link to send to F&amp;F</label>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <input id="referral-link" readOnly value={details.inviteUrl} onFocus={(event) => event.currentTarget.select()} className="min-w-0 flex-1 rounded-xl border border-[#d6e4e3] bg-white px-4 py-3 text-sm text-[#315b58]" />
+                  <button type="button" onClick={() => void copyLink()} className="min-h-12 rounded-xl bg-[#0d6d75] px-7 text-sm font-bold text-white hover:bg-[#095c63]">Copy link</button>
+                </div>
+                <button type="button" aria-expanded={open} aria-controls="referral-email-form" onClick={() => { setOpen((value) => !value); setError(""); setMessage("") }} className="mt-4 flex min-h-12 w-full items-center justify-between gap-3 rounded-xl bg-[#dff2ef] px-4 text-left text-sm font-bold text-[#235761] hover:bg-[#d2ebe6]">
+                  <span><span aria-hidden="true" className="mr-3">✉</span>Click here to invite a friend or family via email</span><span aria-hidden="true">{open ? "−" : "+"}</span>
+                </button>
+              </div>
+              <div className="self-center text-center">
+                <h2 className="text-xl font-bold leading-6">Meaningful connections are better together.</h2>
+                <p className="mt-3 text-sm leading-5 text-[#7892a0]">Invite people you care about to discover Courtium.</p>
+              </div>
+            </div>
+            {open && <form id="referral-email-form" onSubmit={(event) => void sendInvite(event)} className="mt-4 rounded-xl border border-[#dce9e7] bg-white p-4 sm:p-5">
+              <label htmlFor="referral-email" className="text-sm font-bold">Enter your friend’s email address</label>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input id="referral-email" type="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={sending} placeholder="friend@example.com" className="min-w-0 flex-1 rounded-xl border border-[#d6e4e3] px-4 py-3 text-sm" />
+                <button type="button" disabled={sending} onClick={() => { setOpen(false); setEmail(""); setError("") }} className="min-h-11 rounded-xl border border-[#147b86] px-6 text-sm font-bold text-[#147b86]">Cancel</button>
+                <button type="submit" disabled={sending} className="min-h-11 rounded-xl bg-[#0d6d75] px-7 text-sm font-bold text-white disabled:opacity-50">{sending ? "Sending…" : "Submit"}</button>
+              </div>
+              <p className="mt-2 text-xs text-[#7892a0]">Submit will send the create account link to your friend’s email.</p>
+            </form>}
+            {message && <p role="status" className="mt-4 text-sm text-[#147b86]">{message}</p>}
+            {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
+          </>}
+        </div>
+      </section>
+      <section className="mt-2 rounded-[20px] bg-[#f9efdc] p-5 sm:p-7">
+        <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#16838a]">How it works</p>
+        <h2 className="mt-2 text-2xl font-bold text-[#183d4d]">It’s simple.</h2>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          {[
+            ["01", "Share your link", "Copy your personal invite link or send it by email."],
+            ["02", "They discover Courtium", "Your friend can start the signup journey."],
+            ["03", "Make connections", "Share the community with people you care about."],
+          ].map(([number, title, text]) => <div key={number} className="rounded-xl bg-white p-4"><span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#dff2ef] text-xs font-bold text-[#147b86]">{number}</span><h3 className="mt-3 text-sm font-bold text-[#183d4d]">{title}</h3><p className="mt-1 text-xs leading-5 text-[#7892a0]">{text}</p></div>)}
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function ProfilePage({
   onPhoto,
   onQuestionnaire,
@@ -4843,7 +5099,7 @@ function ProfilePage({
           if (active) setPaymentStatus({ state: "none" })
         } else if (
           data?.status === "confirmed" &&
-          (data.planName === "Premium Plan" || data.planName === "Exclusive Plan") &&
+          isPaymentPlanName(data.planName) &&
           typeof data.expiresAt === "string" && Number.isFinite(Date.parse(data.expiresAt))
         ) {
           if (active) setPaymentStatus({ state: "confirmed", planName: data.planName, expiresAt: data.expiresAt })
@@ -4873,9 +5129,9 @@ function ProfilePage({
         </button>
       </div>
 
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(250px,1fr)]">
-        <div className="min-w-0 space-y-5">
-          <section className="overflow-hidden rounded-[22px] border border-[#d7e5e3] bg-white shadow-[0_8px_24px_rgba(27,74,72,0.04)]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(250px,1fr)]">
+        <div className="flex min-w-0 flex-col gap-5 lg:contents">
+          <section className="overflow-hidden rounded-[22px] border border-[#d7e5e3] bg-white shadow-[0_8px_24px_rgba(27,74,72,0.04)] lg:col-start-1 lg:row-start-1">
             <div className="relative h-28 overflow-hidden bg-[#cfe5df] sm:h-36" style={{ background: "radial-gradient(circle at 85% 20%, #f5eee1 0, transparent 36%), linear-gradient(120deg, #c4ddd6, #e4efdf 58%, #f4ede0)" }}>
               <span aria-hidden="true" className="absolute -right-7 -top-20 h-52 w-52 rounded-full border border-white/40" />
               <span aria-hidden="true" className="absolute right-8 top-2 h-40 w-40 rounded-full border border-white/40" />
@@ -4907,7 +5163,7 @@ function ProfilePage({
             </div>
           </section>
 
-          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-7">
+          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6 lg:col-start-1 lg:row-start-2">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">The details</p>
@@ -4933,8 +5189,8 @@ function ProfilePage({
           </section>
         </div>
 
-        <aside className="space-y-5">
-          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6">
+        <aside className="flex flex-col gap-5 lg:contents">
+          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6 lg:col-start-2 lg:row-start-1">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">Your journey</p>
             <h2 className="mt-1 text-lg font-bold tracking-[-0.03em] text-[#183d4d]">A profile with purpose</h2>
             <p className="mt-2 text-xs leading-5 text-[#7892a0]">A few thoughtful steps help you make meaningful connections.</p>
@@ -4954,7 +5210,8 @@ function ProfilePage({
             {!questionnaireComplete && <p className="mt-3 text-[11px] leading-5 text-[#8aa39d]">Complete your questionnaire to open recommendations.</p>}
           </section>
 
-          <section className="rounded-[22px] border border-[#e7e0d1] bg-[#fbf8f0] p-5 sm:p-6">
+          <div className="flex flex-col gap-5 lg:col-start-2 lg:row-start-2">
+          <section className="rounded-[22px] border border-[#e7e0d1] bg-[#fbf8f0] p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6">
             <div className="flex items-center gap-2 text-[#a08759]"><ShieldCheckIcon color="#a08759" /><p className="text-[10px] font-bold uppercase tracking-[0.16em]">Thoughtfully shared</p></div>
             <h2 className="mt-3 text-base font-bold text-[#514a38]">Your details matter</h2>
             <p className="mt-2 text-xs leading-5 text-[#887f6d]">Visible recommendations can see profile details and questionnaire responses. Your date of birth is shown to them as age, not as a full date.</p>
@@ -4963,7 +5220,7 @@ function ProfilePage({
               <p className="mt-2 leading-5">Your name, photo, age, location, origin and questionnaire responses can appear on your recommendation profile. Your photo is stored using a public link.</p>
             </details>
           </section>
-          <section className="rounded-[22px] border border-[#d7e5e3] bg-white p-5 sm:p-6">
+          <section className="flex-1 rounded-[22px] border border-[#d7e5e3] bg-white p-5 shadow-[0_8px_24px_rgba(27,74,72,0.04)] sm:p-6">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#8baa9f]">Selected membership</p>
             <h2 className="mt-2 text-lg font-bold text-[#183d4d]">{selectedPlan?.name || "No plan selected"}</h2>
             <p className="mt-1 text-xs leading-5 text-[#7892a0]">Plan selection is shown here; test payments do not establish live membership.</p>
@@ -4980,6 +5237,7 @@ function ProfilePage({
               )}
             </div>
           </section>
+          </div>
         </aside>
       </div>
     </div>
@@ -5193,7 +5451,14 @@ function IdentityVerificationOverlay({
     setIsVerifying(true)
     try {
       const request = supabase.functions.invoke("verify-nin", {
-        body: { nin },
+        body: {
+          nin,
+          consent: {
+            confirmed: true,
+            documentVersion: NIN_CONSENT_DOCUMENT_VERSION,
+            noticeVersion: NIN_CONSENT_NOTICE_VERSION,
+          },
+        },
       })
       setNin("")
       const { data, error: verificationError } = await request
@@ -5244,7 +5509,7 @@ function IdentityVerificationOverlay({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173744]/60 px-4 py-6">
       <section
-        className="w-full max-w-[500px] rounded-[20px] border border-[#d9e3e7] bg-white p-6 shadow-[0_24px_70px_rgba(20,70,74,0.25)] sm:p-8"
+        className="max-h-[calc(100dvh-3rem)] w-full max-w-[500px] overflow-y-auto rounded-[20px] border border-[#d9e3e7] bg-white p-6 shadow-[0_24px_70px_rgba(20,70,74,0.25)] sm:p-8"
         role="dialog"
         aria-modal="true"
         aria-labelledby="identity-verification-title"
@@ -5254,16 +5519,17 @@ function IdentityVerificationOverlay({
           Verify your Identity
         </h1>
         <p className="mt-2 text-sm leading-6 text-[#7892a0]">
-          Your NIN will not be stored; a secure fingerprint is retained to prevent duplicate identity verification.
+          Your NIN will not be stored. Dojah sandbox checks retain a secure fingerprint to prevent duplicates.
         </p>
         <p className="mt-2 text-xs text-[#7892a0]">
-          Sandbox testing only: use a Dojah test NIN, not your real NIN. This does not verify a real identity.
+          Sandbox testing only: use a test number, not your real NIN. The check may be bypassed for recommendation testing. This does not verify a real identity.
         </p>
         <label htmlFor="recommendation-nin" className="mt-6 block text-sm font-semibold text-[#1c4050]">
           National Identification Number (NIN)
         </label>
         <input
           id="recommendation-nin"
+          autoFocus
           type="password"
           inputMode="numeric"
           autoComplete="off"
@@ -5366,19 +5632,30 @@ function RecommendationPage({
 
   useEffect(() => {
     let active = true
-    loadMyRecommendations()
-      .then((data) => {
+    const loadRecommendations = async () => {
+      try {
+        const data = await loadMyRecommendations()
         if (active) setRecommendations(data)
-      })
-      .catch((loadError) => {
+      } catch (loadError) {
         console.error("Recommendation page load failed:", loadError)
         if (active) setError("We couldn't load your recommendations. Please try again.")
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false)
-      })
+      }
+    }
+
+    loadRecommendations()
+
+    const handleFocus = () => {
+      if (active && mountedRef.current) {
+        loadRecommendations()
+      }
+    }
+
+    window.addEventListener("focus", handleFocus)
     return () => {
       active = false
+      window.removeEventListener("focus", handleFocus)
     }
   }, [])
 
@@ -5468,7 +5745,14 @@ function RecommendationPage({
     <div className="mx-auto w-full max-w-[900px] rounded-[18px] border border-[#d9e3e7] bg-white p-4 sm:p-7">
       <button
         type="button"
-        onClick={() => selected ? setSelectedUserId(null) : onBack()}
+        onClick={() => {
+          if (selected) {
+            setSelectedUserId(null)
+            void refresh()
+          } else {
+            onBack()
+          }
+        }}
         className="mb-4 text-sm font-bold text-[#147b86] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#147b86]"
       >
         {selected ? "← Back to recommendations" : "← Back to dashboard"}
@@ -5507,7 +5791,7 @@ function RecommendationPage({
                   {recommendation.sandbox_verified && <span className="mt-1 inline-block"><SandboxVerifiedBadge /></span>}
                   <span className="mt-1 block text-xs text-[#7892a0]">{busyUserId === recommendation.candidate_user_id ? "Checking your date…" : gender.toLowerCase() === "female" && recommendation.status === "accepted" ? "Click to view profile or date" : "Click to view profile"}</span>
                 </div>
-                <span className="rounded-full bg-[#e8f3f4] px-3 py-2 text-center text-xs font-bold text-[#147b86]">{recommendation.user_fit_score}% <span className="hidden sm:inline">Your fit score</span><span className="sm:hidden">fit</span></span>
+                <span className="rounded-full bg-[#e8f3f4] px-3 py-2 text-center text-xs font-bold text-[#147b86]">{recommendation.user_fit_score}% <span className="hidden sm:inline">fit score</span><span className="sm:hidden">fit</span></span>
                 <span className="px-1 text-xl text-[#147b86]" aria-hidden="true">›</span>
               </button>
             )
@@ -5524,9 +5808,8 @@ function RecommendationPage({
               <p className="mt-1 text-xs text-[#7892a0]">{typeof selected.age === "number" ? `${selected.age} years old` : "Age unavailable"}</p>
             </div>
             <div className="text-right">
-              <p className="text-xs font-semibold text-[#7892a0]">Your fit</p>
+              <p className="text-xs font-semibold text-[#7892a0]">Fit score</p>
               <p className="text-2xl font-bold text-[#147b86]">{selected.user_fit_score}%</p>
-              <p className="text-xs text-[#7892a0]">Their fit: {selected.candidate_fit_score}%</p>
             </div>
           </div>
           <h3 className="mt-6 text-sm font-bold text-[#183d4d]">Questionnaire responses</h3>
@@ -5620,7 +5903,7 @@ async function loadMyDateBookings(): Promise<DateBookingRecord[]> {
 
 async function runDateAction(body: Record<string, unknown>) {
   const { data, error } = await supabase.functions.invoke("recommendation-action", { body })
-  if (error) throw error
+  if (error) throw await getDateActionError(error)
   if (data?.error) {
     const failure = new Error(data.error)
     failure.name = data.actionCompleted ? "CompletedActionNotificationError" : "DateActionError"
@@ -5973,7 +6256,7 @@ function DatesPage({
       setVenueId("")
       await refresh()
     } catch (actionError) {
-      console.error("Date action failed:", actionError)
+      console.error("Date action failed.")
       setError(
         actionError instanceof Error
           ? actionError.message
@@ -6550,9 +6833,11 @@ type Screen =
   | "report-user"
   | "matching-audit"
   | "profile"
+  | "referral"
+  | "rewards"
   | "dashboard"
 
-function AppRouter() {
+function AppRouter({ requestSignOut }: { requestSignOut: (perform: () => Promise<void>) => void }) {
   const [screen, setScreen] = useState<Screen>("splash")
   const [routing, setRouting] = useState(true)
   const [dateRecommendation, setDateRecommendation] = useState<RecommendationRecord | null>(null)
@@ -6561,6 +6846,8 @@ function AppRouter() {
   const [navOpen, setNavOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 768,
   )
+  const [termsConsentOpen, setTermsConsentOpen] = useState(false)
+  const [legalDocument, setLegalDocument] = useState<"terms" | "privacy" | "refund" | null>(null)
 
   const {
   authUserId,
@@ -6597,6 +6884,8 @@ function AppRouter() {
       "report-user",
       "matching-audit",
       "profile",
+      "referral",
+      "rewards",
       "dashboard",
     ])
 
@@ -6651,7 +6940,7 @@ function AppRouter() {
         return
       }
       if (next && validScreens.has(next as Screen)) {
-        setScreen(next === "payment-success" ? "main-payment" : next as Screen)
+        setScreen(next === "payment-success" ? "main-payment" : normalizeResumeScreen(next) as Screen)
         return
       }
 
@@ -6680,7 +6969,8 @@ function AppRouter() {
     }
 
     if (!authUserId) {
-      setScreen("splash")
+      const referral = new URLSearchParams(window.location.search).get("ref")
+      setScreen(referral && /^\d{3,}$/.test(referral) ? "checkfit" : "splash")
       setRouting(false)
       return
     }
@@ -6732,23 +7022,24 @@ function AppRouter() {
 }, [screen, authUserId])
 
   const screenRef = useRef<Screen>("splash")
+  useEffect(() => {
+    if (authUserId) return
+    const goHome = () => setScreen("splash")
+    window.addEventListener(GO_HOME_EVENT, goHome)
+    return () => window.removeEventListener(GO_HOME_EVENT, goHome)
+  }, [authUserId])
 useEffect(() => { screenRef.current = screen }, [screen])
 
-const handleSignOut = async () => {
-  await saveProgress({ resumeScreen: screenRef.current })
+const performSignOut = async () => {
+  await saveProgress({ resumeScreen: normalizeResumeScreen(screenRef.current) })
   await supabase.auth.signOut()
   setScreen("splash")
 }
+const handleSignOut = () => {
+  requestSignOut(performSignOut)
+}
 if (routing) {
-  return (
-    <div className="flex min-h-dvh items-center justify-center" style={{ background: APP_BACKGROUND }}>
-      <div
-        className="h-12 w-12 animate-spin rounded-full border-4 border-[#d9e9e7] border-t-[#147b86]"
-        role="status"
-        aria-label="Loading"
-      />
-    </div>
-  )
+  return <RouteLoading />
 }
   if (screen === "checkfit") {
     return (
@@ -6839,7 +7130,7 @@ if (routing) {
 
   if (screen === "questionnaire") {
     return (
-      <QuestionnaireScreen
+      <SectionedQuestionnaireScreen
         onLater={() => setScreen(questionnaireReturnScreen)}
         preserveCompletionIfUnchanged={questionnaireReturnScreen === "profile"}
         onComplete={() => {
@@ -6880,6 +7171,8 @@ if (routing) {
     onNavOpenChange: setNavOpen,
     onOpenHome: () => setScreen("dashboard"),
     onOpenProfile: () => setScreen("profile"),
+    onOpenReferral: () => setScreen("referral"),
+    onOpenRewards: () => setScreen("rewards"),
     onOpenQuestionnaire: () => {
       setQuestionnaireReturnScreen(screen === "profile" ? "profile" : "dashboard")
       setScreen("questionnaire")
@@ -6923,6 +7216,14 @@ if (routing) {
         }
       />
     )
+  }
+
+  if (screen === "referral") {
+    return <DashboardScreen {...dashboardProps} activePage="Refer a friend" pageContent={<ReferralPage />} />
+  }
+
+  if (screen === "rewards") {
+    return <DashboardScreen {...dashboardProps} activePage="Rewards" pageContent={<RewardsPage />} />
   }
 
   if (screen === "identity-verification") {
@@ -7013,10 +7314,30 @@ if (routing) {
   }
 
   return (
-    <SplashScreen
-      onGetStarted={() => setScreen("checkfit")}
-      onSignIn={() => setScreen("signin")}
-    />
+    <>
+      <SplashScreen
+        onGetStarted={() => setTermsConsentOpen(true)}
+        onSignIn={() => setScreen("signin")}
+        onOpenTerms={() => setLegalDocument("terms")}
+        onOpenPrivacy={() => setLegalDocument("privacy")}
+        onOpenRefund={() => setLegalDocument("refund")}
+      />
+      {termsConsentOpen && (
+        <TermsConsentOverlay
+          onCancel={() => setTermsConsentOpen(false)}
+          onConsent={() => {
+            setTermsConsentOpen(false)
+            window.sessionStorage.setItem("courtium_terms_privacy_confirmed", "true")
+            setScreen("checkfit")
+          }}
+          onOpenTerms={() => setLegalDocument("terms")}
+          onOpenPrivacy={() => setLegalDocument("privacy")}
+        />
+      )}
+      {legalDocument && (
+        <LegalDocumentOverlay document={legalDocument} onClose={() => setLegalDocument(null)} />
+      )}
+    </>
   )
 }
 class AppErrorBoundary extends React.Component<
@@ -7050,11 +7371,70 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+function SignOutConfirm({ perform, onClose }: { perform: (() => Promise<void>) | null; onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!perform) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) onClose() }
+    document.addEventListener("keydown", onKey)
+    return () => document.removeEventListener("keydown", onKey)
+  }, [perform, busy, onClose])
+  if (!perform) return null
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#173744]/45 px-4">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="signout-title" className="w-full max-w-sm rounded-[18px] bg-white p-6 shadow-xl">
+        <h2 id="signout-title" className="text-lg font-bold text-[#183d4d]">Are you sure you want to sign out?</h2>
+        <div className="mt-5 flex justify-end gap-3">
+          <button type="button" disabled={busy} autoFocus onClick={onClose} className="h-10 rounded-[9px] border border-[#147b86] px-5 text-[13px] font-bold text-[#147b86] hover:bg-[#eefafa]">
+            No
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true)
+              try { await perform() } finally { setBusy(false); onClose() }
+            }}
+            className="h-10 rounded-[9px] bg-[#147b86] px-5 text-[13px] font-bold text-white hover:bg-[#106b73]"
+          >
+            Yes
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
+  const [pendingSignOut, setPendingSignOut] = useState<(() => Promise<void>) | null>(null)
+  const [recovering, setRecovering] = useState(
+    () => typeof window !== "undefined" && /type=recovery/.test(window.location.hash),
+  )
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") setRecovering(true)
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  if (recovering) {
+    return (
+      <AppErrorBoundary>
+        <ResetPasswordScreen
+          onDone={() => {
+            window.history.replaceState(null, "", window.location.pathname)
+            window.location.reload()
+          }}
+        />
+      </AppErrorBoundary>
+    )
+  }
+
   return (
     <AppErrorBoundary>
       <ProgressProvider>
-        <AppRouter />
+        <AppRouter requestSignOut={(perform) => setPendingSignOut(() => perform)} />
+        <SignOutConfirm perform={pendingSignOut} onClose={() => setPendingSignOut(null)} />
       </ProgressProvider>
     </AppErrorBoundary>
   )

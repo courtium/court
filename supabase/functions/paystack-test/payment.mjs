@@ -1,6 +1,7 @@
 export const PLANS = {
   "Premium Plan": 1000000,
   "Exclusive Plan": 2000000,
+  "Diaspora Plan": 3000000,
 }
 
 export function getCallbackUrl(value) {

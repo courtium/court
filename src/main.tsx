@@ -1,7 +1,9 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { ThemeProvider } from './Theme'
 import './index.css'
+import './theme.css'
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
   window.addEventListener('load', () => {
@@ -13,6 +15,6 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ThemeProvider><App /></ThemeProvider>
   </React.StrictMode>,
 )

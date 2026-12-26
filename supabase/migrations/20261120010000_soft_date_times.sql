@@ -92,14 +92,16 @@ as $$
 declare
   result record;
   selected_time time without time zone;
+  reordered_times time without time zone[];
 begin
-  if p_action = 'create' and (
-    p_times is null or cardinality(p_times) <> 2
-    or array_lower(p_times, 1) <> 1
-    or p_times[1] is null or p_times[2] is null
-    or p_times[1] = '24:00'::time or p_times[2] = '24:00'::time
-  ) then
-    raise exception 'Choose a time for each proposed date';
+  if p_action = 'create' then
+    if p_times is null or cardinality(p_times) <> 2
+      or array_lower(p_times, 1) <> 1
+      or p_times[1] is null or p_times[2] is null
+      or p_times[1] = '24:00'::time or p_times[2] = '24:00'::time
+    then
+      raise exception 'Choose a time for each proposed date';
+    end if;
   end if;
 
   select * into result from public.process_date_action(
@@ -108,9 +110,11 @@ begin
   );
 
   if p_action = 'create' then
+    -- Reorder times to match the order of dates
+    reordered_times := case when p_dates[1] < p_dates[2]
+                            then p_times else array[p_times[2], p_times[1]] end;
     update public.date_bookings b
-       set proposed_times = case when p_dates[1] < p_dates[2]
-                                 then p_times else array[p_times[2], p_times[1]] end
+       set proposed_times = reordered_times
      where b.id = result.booking_id;
   elsif p_action = 'confirm' then
     select b.proposed_times[array_position(b.proposed_dates, b.confirmed_date)]

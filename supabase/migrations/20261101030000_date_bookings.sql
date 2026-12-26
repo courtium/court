@@ -255,6 +255,12 @@ begin
        where id = v_booking.id
        returning * into v_booking;
 
+      -- Reset recommendation status when date is cancelled
+      update public.ideal_recommendations
+         set status = 'new'
+       where (user_id = v_booking.female_user_id and candidate_user_id = v_booking.male_user_id)
+          or (user_id = v_booking.male_user_id and candidate_user_id = v_booking.female_user_id);
+
       v_event := 'cancelled';
     else
       raise exception 'Unsupported date action';

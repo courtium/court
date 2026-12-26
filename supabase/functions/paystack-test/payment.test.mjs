@@ -24,6 +24,21 @@ test("continues to verify existing payments at their original price", () => {
   assert.equal(matchesPayment(transaction, oldPayment, "member@example.test"), false)
 })
 
+test("verifies Diaspora payments at the configured yearly price", () => {
+  const diasporaPayment = {
+    reference: "diaspora-reference",
+    amount_kobo: PLANS["Diaspora Plan"],
+  }
+  const diasporaTransaction = {
+    ...transaction,
+    reference: diasporaPayment.reference,
+    amount: diasporaPayment.amount_kobo,
+  }
+  assert.equal(diasporaPayment.amount_kobo, 3000000)
+  assert.equal(matchesPayment(diasporaTransaction, diasporaPayment, "member@example.test"), true)
+  assert.equal(matchesPayment({ ...diasporaTransaction, amount: 2000000 }, diasporaPayment, "member@example.test"), false)
+})
+
 test("accepts only secure Paystack checkout URLs", () => {
   assert.equal(isCheckoutUrl("https://checkout.paystack.com/example"), true)
   for (const value of [
